@@ -2,8 +2,13 @@
 
 A query is a list of terms. A term is a plain word (searched in title, author,
 keywords and cite key) or ``prefix:value`` for one field (``a:smith``,
-``y:2010-``). Terms combine with boolean operators, as in Web of Science's
-Advanced Search::
+``y:2010-``). Text matches whole words, as in Web of Science: ``ice`` finds
+"ice" and "ice-sheet" but not "price" or "iceberg"; ``ice*`` finds words
+starting with "ice"; ``"sea ice"`` finds the phrase. A plain word also finds
+whole words of the cite key, where letters and digits are separate words
+(``smith``, ``2020`` and ``smith2020`` find "Smith2020a"). The ``c:`` and
+``u:`` prefixes match any part (``c:oell``). Terms combine with boolean
+operators, as in Web of Science's Advanced Search::
 
     a:(smith OR jones) k:ice              either author, tagged ice
     (t:glacier OR t:"ice sheet") y:2015-  either topic, 2015 or later
@@ -28,6 +33,7 @@ completed by typing more — ``OR OR``, a stray ``)``, ``()`` — raises
 :class:`QueryError`.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -220,39 +226,136 @@ def _rating_matches(rating: int, value: str) -> bool:
     return value.isdigit() and rating == int(value)
 
 
-def _term_matches(entry: BibEntry, field: str | None, value: str) -> bool:
-    """Whether one (already lower-cased) term matches *entry*."""
-    if field is None:
-        return (
-            value in entry.title_plain.lower()
-            or value in entry.author.lower()
-            or value in entry.keywords.lower()
-            or value in entry.key.lower()
+# A term splits into words (word characters and "*" wildcards) and the
+# punctuation or spaces between them.
+_TERM_PARTS = re.compile(r"([^\w*]+)")
+
+
+def _glob_regex(word: str) -> str:
+    """The regex for one search word with ``*`` wildcards, without edges.
+
+    Naively each ``*`` becomes ``\\w*``, but several of those in a row (or
+    with only common letters between them) backtrack exponentially: ``******x``
+    against one long word takes seconds. As in :func:`fnmatch.translate`, the
+    text between two stars is instead found at its first occurrence, in an
+    atomic group that is never retried. That is always the best place for it,
+    so the result is the same, in linear time per start position.
+    """
+    segments = re.sub(r"\*+", "*", word).split("*")
+    regex = re.escape(segments[0])
+    for segment in segments[1:-1]:
+        regex += rf"(?>\w*?{re.escape(segment)})"
+    if len(segments) > 1:
+        regex += r"\w*" + re.escape(segments[-1])
+    return regex
+
+
+# Lookarounds for a word edge. In a cite key a switch between letters and
+# digits is an edge too, so "smith" and "2020" are words of "smith2020a".
+_NOT_AFTER_WORD = r"(?<!\w)"
+_NOT_BEFORE_WORD = r"(?!\w)"
+_NOT_AFTER_LETTER = r"(?<![^\W\d_])"
+_NOT_BEFORE_LETTER = r"(?![^\W\d_])"
+_NOT_AFTER_DIGIT = r"(?<!\d)"
+_NOT_BEFORE_DIGIT = r"(?!\d)"
+
+
+def _word_matcher(value: str, *, digit_edges: bool = False) -> Callable[[str], bool]:
+    """Return a test for whether a (lower-cased) text contains *value* as
+    whole words.
+
+    * Word edges: ``ice`` doesn't match inside "price" or "iceberg".
+    * ``*`` stands for any run of word characters: ``ice*``, ``*berg``,
+      ``gla*er``.
+    * Punctuation or a space between words matches any punctuation or space
+      in the text, so ``"sea ice"``, ``ice-sheet`` and ``o'brien`` also find
+      "sea-ice", "ice sheet" and "O’Brien" (typographic apostrophe).
+    * Punctuation at the start or end must be there as typed (``c++``).
+    * With *digit_edges* (for cite keys), a switch between letters and digits
+      is also a word edge: ``smith`` and ``2020`` find "smith2020a", ``ice``
+      doesn't find "price2020".
+
+    A value with no word characters at all (``#``, ``--``) is matched as a
+    plain substring.
+    """
+    if not re.search(r"[\w*]", value):
+        return lambda text: value in text
+    # Words at even indices, separators at odd ones; an empty first or last
+    # word means the value starts or ends with punctuation.
+    parts = _TERM_PARTS.split(value)
+    regex = []
+    for i, part in enumerate(parts):
+        if i % 2 == 0:
+            regex.append(_glob_regex(part))
+        elif parts[i - 1] and parts[i + 1]:
+            regex.append(r"\W+")
+        else:
+            regex.append(re.escape(part))
+    if re.match(r"\w", value):
+        regex.insert(0, _start_edge(value[0], digit_edges))
+    if re.search(r"\w$", value):
+        regex.append(_end_edge(value[-1], digit_edges))
+    search = re.compile("".join(regex)).search
+    return lambda text: search(text) is not None
+
+
+def _start_edge(char: str, digit_edges: bool) -> str:
+    """The lookbehind for a word edge before a term starting with *char*."""
+    if digit_edges and char.isdigit():
+        return _NOT_AFTER_DIGIT
+    if digit_edges and char.isalpha():
+        return _NOT_AFTER_LETTER
+    return _NOT_AFTER_WORD
+
+
+def _end_edge(char: str, digit_edges: bool) -> str:
+    """The lookahead for a word edge after a term ending in *char*."""
+    if digit_edges and char.isdigit():
+        return _NOT_BEFORE_DIGIT
+    if digit_edges and char.isalpha():
+        return _NOT_BEFORE_LETTER
+    return _NOT_BEFORE_WORD
+
+
+def _term_matcher(field: str | None, value: str) -> Matcher:
+    """A matcher for one (already lower-cased) term in *field* (``None`` for a
+    plain word, searched in title, author, keywords and cite key)."""
+    if field in (None, "title", "author", "keywords", "journal"):
+        words = _word_matcher(value)
+        if field is None:
+            key_words = _word_matcher(value, digit_edges=True)
+            return lambda entry: (
+                words(entry.title_plain.lower())
+                or words(decode_latex(entry.author).lower())
+                or words(entry.keywords.lower())
+                or key_words(entry.key.lower())
+            )
+        if field == "title":
+            return lambda entry: words(entry.title_plain.lower())
+        if field == "author":
+            return lambda entry: words(decode_latex(entry.author).lower())
+        if field == "keywords":
+            return lambda entry: words(entry.keywords.lower())
+        return lambda entry: words(
+            decode_latex(entry.journal or entry.raw_fields.get("booktitle", "")).lower()
         )
-    if field == "title":
-        return value in entry.title_plain.lower()
-    if field == "author":
-        return value in entry.author.lower()
-    if field == "keywords":
-        return value in entry.keywords.lower()
     if field == "year":
-        return _year_matches(entry.year, value)
-    if field == "journal":
-        journal = entry.journal or entry.raw_fields.get("booktitle", "")
-        return value in decode_latex(journal).lower()
-    if field == "url":
-        return value in entry.url.lower()
-    if field == "citekey":
-        return value in entry.key.lower()
+        return lambda entry: _year_matches(entry.year, value)
+    if field in ("url", "citekey"):
+        # Any part matches already, so a "*" (typed out of habit) adds nothing.
+        part = value.replace("*", "")
+        if field == "url":
+            return lambda entry: part in entry.url.lower()
+        return lambda entry: part in entry.key.lower()
     if field == "read_state":
         # Exact match, not substring: "read" and "to-read" are distinct
         # states and a substring match would conflate them.
-        return value == entry.read_state.lower()
+        return lambda entry: value == entry.read_state.lower()
     if field == "priority":
-        return value == entry.priority_label.lower()
+        return lambda entry: value == entry.priority_label.lower()
     if field == "rating":
-        return _rating_matches(entry.rating, value)
-    return False
+        return lambda entry: _rating_matches(entry.rating, value)
+    return lambda entry: False
 
 
 # ---------------------------------------------------------------------------
@@ -346,9 +449,7 @@ class _Parser:
         token = self._tokens[self._pos]
         self._pos += 1
         if token.kind == "term":
-            term_field = token.field or field
-            value = token.value
-            return lambda entry: _term_matches(entry, term_field, value)
+            return _term_matcher(token.field or field, token.value)
 
         # "(" or "prefix:(" — a prefix applies to the group's plain words;
         # a term with its own prefix inside the group keeps that prefix.

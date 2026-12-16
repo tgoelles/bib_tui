@@ -240,7 +240,7 @@ def test_apostrophe_is_an_ordinary_character() -> None:
         ("k:ice NOT", ["Smith2020", "Jones2016"]),
         ("a:(", ["Smith2020", "Jones2016", "Brown2010"]),
         ("NOT", ["Smith2020", "Jones2016", "Brown2010"]),
-        ('t:"ice sh', ["Jones2016"]),
+        ('t:"ice sheet', ["Jones2016"]),
         # A leading or doubled AND has always been ignored.
         ("AND a:smith", ["Smith2020"]),
         ("a:smith AND AND y:2020", ["Smith2020"]),
@@ -310,3 +310,138 @@ def test_rating_prefix(query: str, matching_ratings: list[int]) -> None:
 def test_rating_combines_with_other_fields() -> None:
     assert matches_query(_entry(rating=4, read_state="to-read"), "rt:>=4 r:to-read")
     assert not matches_query(_entry(rating=4, read_state="read"), "rt:>=4 r:to-read")
+
+
+# ---------------------------------------------------------------------------
+# Whole words, * truncation and phrases (#88, step 2)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("query", "title", "matches"),
+    [
+        # Whole words: no hits inside other words.
+        ("t:ice", "Ice cores", True),
+        ("t:ice", "The price of ice-sheet loss", True),
+        ("t:ice", "Price of tea", False),
+        ("t:ice", "Icebergs", False),
+        ("t:glacier", "Glaciers", False),
+        # * truncation, anywhere in the word.
+        ("t:ice*", "Icebergs", True),
+        ("t:ice*", "Ice cores", True),
+        ("t:ice*", "Price of tea", False),
+        ("t:glacier*", "Glaciers", True),
+        ("t:*berg", "Icebergs and the berg", True),
+        ("t:*bergs", "Icebergs", True),
+        ("t:gla*er", "Glacier", True),
+        ("t:*", "Anything", True),
+        # Phrases: words in this order, any punctuation between them.
+        ('t:"sea ice"', "Arctic sea ice", True),
+        ('t:"sea ice"', "Arctic sea-ice extent", True),
+        ('t:"sea ice"', "Ice on the sea", False),
+        ('t:"sea ic*"', "Sea icebergs", True),
+        ("t:ice-sheet", "Ice sheet dynamics", True),
+        ("t:ice-sheet", "Ice-sheet dynamics", True),
+        # Punctuation at the edges must be there as typed.
+        ("t:c++", "Fast C++ code", True),
+        ("t:c++", "Fast C code", False),
+        # No word characters: plain substring.
+        ("t:#", "Issue #5", True),
+        # Matching is on the decoded title.
+        ("t:façades", r"LiDAR of Fa\c{c}ades", True),
+    ],
+)
+def test_whole_word_matching(query: str, title: str, matches: bool) -> None:
+    assert matches_query(_entry(title=title), query) is matches
+
+
+def test_whole_words_apply_to_free_terms_and_every_text_field() -> None:
+    e = _entry(
+        key="Price2020",
+        title="Glacier melt",
+        author="Price, Ann",
+        keywords="sea ice",
+        journal="Nature Geoscience",
+    )
+    assert matches_query(e, "melt")
+    assert not matches_query(e, "mel")
+    assert matches_query(e, "a:price") and not matches_query(e, "a:pri")
+    assert matches_query(e, "k:ice") and not matches_query(e, "k:ic")
+    assert matches_query(e, "j:nature") and not matches_query(e, "j:geo")
+    assert matches_query(e, "j:geo*")
+
+
+def test_author_matches_decoded_latex() -> None:
+    e = _entry(author=r"Sch{\"o}ner, Wolfgang and O'Brien, Pat")
+    assert matches_query(e, "a:schöner")
+    assert matches_query(e, "a:o'brien")
+    assert matches_query(e, "a:o’brien")  # typographic apostrophe
+
+
+def test_cite_keys_and_urls_keep_matching_any_part() -> None:
+    e = _entry(key="Goelles2025a", url="https://doi.org/10.5194/tc-2024")
+    assert matches_query(e, "c:2025")
+    assert matches_query(e, "c:oell")
+    assert matches_query(e, "u:5194/tc")
+
+
+def test_star_is_ignored_in_cite_keys_and_urls() -> None:
+    e = _entry(key="Smith2020a", url="https://arxiv.org/abs/1")
+    assert matches_query(e, "c:smith*")
+    assert matches_query(e, "c:*2020*")
+    assert matches_query(e, "u:arxiv*")
+    assert not matches_query(e, "c:jones*")
+
+
+@pytest.mark.parametrize(
+    ("query", "matches"),
+    [
+        # Letters and digits are separate words of a cite key.
+        ("smith", True),
+        ("2020", True),
+        ("smith2020", True),
+        ("smith2020a", True),
+        ("smi*", True),
+        ("*ith", True),
+        # No hits inside a word of the key.
+        ("ith", False),
+        ("202", False),
+        ("smith202", False),
+    ],
+)
+def test_plain_word_matches_whole_words_of_the_cite_key(
+    query: str, matches: bool
+) -> None:
+    e = _entry(key="Smith2020a", title="", author="", keywords="")
+    assert matches_query(e, query) is matches
+
+
+def test_plain_word_does_not_match_inside_a_cite_key() -> None:
+    e = _entry(key="Price2020", title="Glaciers")
+    assert not matches_query(e, "ice")
+
+
+@pytest.mark.parametrize(
+    ("query", "title", "matches"),
+    [
+        # Several stars, and stars with common letters between them, used to
+        # backtrack exponentially and freeze the search box.
+        ("t:**********x", "a" * 200, False),
+        ("t:*a*a*a*a*a*a*a*a*q", "a" * 200, False),
+        ("t:*a*a*a*a*a*a*a*a*q", "a" * 200 + "q", True),
+        ('t:"*a*a*a*a*q *a*a*a*a*q"', " ".join(["a" * 60] * 4), False),
+        # Same results as one \w* per star.
+        ("t:**ice**", "Icebergs", True),
+        ("t:g*a*r", "Glacier", True),
+        ("t:g*a*r", "Glaciers", False),
+        ("t:g*c*s", "Glaciers", True),
+        ("t:a*a", "Aa", True),
+        ("t:a*a*a", "Aa", False),
+    ],
+)
+def test_wildcards_are_fast_and_exact(query: str, title: str, matches: bool) -> None:
+    assert matches_query(_entry(title=title), query) is matches
+
+
+def test_plain_wildcard_matches_cite_key() -> None:
+    assert matches_query(_entry(key="Iceberg2020", title="Melt"), "ice*")
