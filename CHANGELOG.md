@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Search matches whole words** ([#88](https://github.com/tgoelles/bib_tui/issues/88)) — like Web of Science, `ice` now finds "ice" and "ice-sheet" but no longer "price", "Alice" or "iceberg". Use `*` for any run of letters (`ice*`, `glacier*` for plurals, `*berg`) and quotes for a phrase (`"sea ice"`, which also finds "sea-ice"). Authors are LaTeX-decoded before matching, so `a:schöner` finds `Sch{\"o}ner`. A plain word finds whole words of the cite key too, with letters and digits as separate words (`smith` and `2020` find `Smith2020a`, `ice` no longer finds `Price2020`); `c:` and `u:` still match any part (`c:oell`), and ignore a `*`. **Saved filters** that relied on part-word matches (e.g. `t:glac`) need a `*`. While typing, a half-written word matches nothing until it's complete.
 
+### Fixed
+
+- **Import by DOI failed for DOIs not registered with CrossRef** ([#90](https://github.com/tgoelles/bib_tui/issues/90)) — DataCite DOIs (datasets, theses, reports, much grey literature) and other agencies' DOIs gave "404 Not Found". They are now looked up at doi.org, which knows every agency's DOIs. When the record links to a landing page or file, it is stored as the entry's `url`, so fetching the PDF works too. A DOI nobody knows now says "DOI not found". The same applies to DOIs found when importing PDFs.
+- **Entries with a repeated cite key were hidden without a word** ([#83](https://github.com/tgoelles/bib_tui/issues/83)) — when several entries in the `.bib` file share a cite key, only the first is shown. Opening such a file now warns which keys are affected, so you can rename the others. Saving still writes them back unchanged.
+- **Running the test suite no longer touches your own `~/.config/bibtui/config.toml`** ([#86](https://github.com/tgoelles/bib_tui/issues/86)) — tests used to read it and add their temporary files to the recent-files list shown at start-up.
+
 ## [1.2.0] - 2026-10-30
 
 ### Added

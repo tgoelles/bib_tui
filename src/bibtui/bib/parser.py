@@ -541,8 +541,45 @@ def bibtex_str_to_entry(text: str) -> BibEntry:
 
 
 def load(path: str) -> list[BibEntry]:
+    return load_library(path)[0]
+
+
+def load_library(path: str) -> tuple[list[BibEntry], dict[str, int]]:
+    """Parse *path* into its entries, plus the cite keys used more than once.
+
+    When several entries share a key, bibtexparser keeps the first and turns
+    the others into failed blocks, so they never reach the app (#83). Saving
+    writes those blocks back unchanged, but the user can't see them: the
+    second value maps each such key to how many entries use it, so the app
+    can warn.
+    """
     lib = bibtexparser.parse_file(path)
-    return [_to_bib_entry(e) for e in lib.entries]
+    duplicates: dict[str, int] = {}
+    for block in lib.failed_blocks:
+        # Repeated @string macros are DuplicateBlockKeyBlocks too, but they
+        # hide no entry.
+        if isinstance(block, bpmodel.DuplicateBlockKeyBlock) and isinstance(
+            block.ignore_error_block, bpmodel.Entry
+        ):
+            duplicates[block.key] = duplicates.get(block.key, 1) + 1
+    return [_to_bib_entry(e) for e in lib.entries], duplicates
+
+
+def duplicate_keys_message(duplicates: dict[str, int]) -> str:
+    """A warning for the cite keys *duplicates* (from :func:`load_library`)."""
+    if len(duplicates) == 1:
+        [(key, count)] = duplicates.items()
+        return (
+            f"{count} entries share the cite key '{key}': only the first is shown. "
+            "Rename the others in the .bib file; saving keeps them unchanged."
+        )
+    keys = sorted(duplicates)
+    shown = ", ".join(f"'{k}'" for k in keys[:5]) + (", …" if len(keys) > 5 else "")
+    return (
+        f"{len(keys)} cite keys are used by more than one entry ({shown}): only the "
+        "first entry of each is shown. Rename the others in the .bib file; saving "
+        "keeps them unchanged."
+    )
 
 
 def save(entries: list[BibEntry], path: str) -> None:

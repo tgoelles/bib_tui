@@ -291,3 +291,44 @@ def test_library_entry_survives_edit_sample(
 @pytest.mark.parametrize(("key", "block_text"), LIBRARY_BLOCKS)
 def test_library_entry_survives_edit_full(tmp_path, key, block_text, edit_name) -> None:
     _check_edit(tmp_path, block_text, edit_name)
+
+
+def test_load_library_reports_duplicate_keys(tmp_path) -> None:
+    """The hidden repeats are reported so the app can warn (#83)."""
+    path = tmp_path / "dup.bib"
+    path.write_text(
+        "@article{a, title={1}}\n@book{a, title={2}}\n@misc{a, title={3}}\n"
+        "@misc{b, title={4}}\n@misc{c, title={5}}\n@misc{c, title={6}}\n",
+        encoding="utf-8",
+    )
+    entries, duplicates = parser.load_library(str(path))
+    assert [e.key for e in entries] == ["a", "b", "c"]
+    assert [e.title for e in entries] == ["1", "4", "5"]  # the first is kept
+    assert duplicates == {"a": 3, "c": 2}
+
+
+def test_load_library_without_duplicates(tmp_path) -> None:
+    path = tmp_path / "ok.bib"
+    path.write_text("@misc{a, title={1}}\n@misc{b, title={2}}\n", encoding="utf-8")
+    assert parser.load_library(str(path))[1] == {}
+
+
+def test_duplicate_keys_message() -> None:
+    one = parser.duplicate_keys_message({"smith2020": 2})
+    assert one.startswith("2 entries share the cite key 'smith2020'")
+    several = parser.duplicate_keys_message({f"k{i}": 2 for i in range(7)})
+    assert several.startswith("7 cite keys are used by more than one entry")
+    assert "'k0', 'k1', 'k2', 'k3', 'k4', …" in several
+
+
+def test_load_library_ignores_repeated_string_macros(tmp_path) -> None:
+    """A repeated @string hides no entry, so it is not reported (#83)."""
+    path = tmp_path / "strings.bib"
+    path.write_text(
+        '@string{jgr = "J. Geophys. Res."}\n@string{jgr = "J. Geophys. Res."}\n'
+        "@article{a, title={1}, journal=jgr}\n",
+        encoding="utf-8",
+    )
+    entries, duplicates = parser.load_library(str(path))
+    assert [e.key for e in entries] == ["a"]
+    assert duplicates == {}

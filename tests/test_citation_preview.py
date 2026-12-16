@@ -1,7 +1,5 @@
 import unicodedata
-from pathlib import Path
 
-import pytest
 
 from bibtui.bib.citation_preview import (
     available_csl_styles,
@@ -10,11 +8,6 @@ from bibtui.bib.citation_preview import (
     render_citation_preview,
 )
 from bibtui.bib.models import BibEntry
-
-
-@pytest.fixture(autouse=True)
-def _use_temp_config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("bibtui.utils.config.CONFIG_PATH", tmp_path / "config.toml")
 
 
 def test_copernicus_style_is_available() -> None:

@@ -1,6 +1,9 @@
 import re
+from urllib.parse import quote
 
+import httpx
 from habanero import Crossref
+from habanero.exceptions import RequestError
 
 from bibtui.utils.dates import now_date_added_value
 from bibtui.utils.doi import normalize_doi
@@ -67,13 +70,138 @@ def _journal_for_preprint(msg: dict, doi: str, cr: Crossref) -> str:
         return ""
 
 
+# CSL-JSON item types (from doi.org content negotiation) mapped to the
+# Crossref types fetch_by_doi already understands.
+_CSL_TO_CROSSREF_TYPE = {
+    "article-journal": "journal-article",
+    "paper-conference": "proceedings-article",
+    "book": "book",
+    "chapter": "book-chapter",
+    "thesis": "dissertation",
+    "report": "report",
+    "dataset": "dataset",
+}
+
+
+def _fetch_csl(doi: str) -> dict:
+    """Metadata for *doi* from doi.org content negotiation, shaped like a
+    Crossref message.
+
+    Crossref only knows DOIs that Crossref registered. Others (DataCite for
+    datasets, theses, reports and much grey literature; mEDRA; …) 404 there,
+    but doi.org answers for every registration agency with CSL-JSON (#90).
+    """
+    resp = httpx.get(
+        # Percent-encode so a "#", "?" or "%" in the DOI stays in the path.
+        f"https://doi.org/{quote(doi, safe='/')}",
+        headers={
+            "Accept": "application/vnd.citationstyles.csl+json",
+            "User-Agent": "bibtui (https://github.com/tgoelles/bib_tui)",
+        },
+        follow_redirects=True,
+        timeout=20,
+    )
+    resp.raise_for_status()
+    # Agencies without content negotiation make doi.org redirect to the HTML
+    # landing page with a 200, so the body may not be CSL-JSON at all.
+    no_metadata = LookupError(f"No metadata available for DOI: {doi}")
+    if "json" not in resp.headers.get("Content-Type", "").lower():
+        raise no_metadata
+    try:
+        csl = resp.json()
+    except ValueError:
+        raise no_metadata from None
+    if not isinstance(csl, dict):
+        raise no_metadata
+
+    def as_list(key: str) -> list:
+        value = csl.get(key)
+        if not value:
+            return []
+        return value if isinstance(value, list) else [value]
+
+    msg = dict(csl)
+    msg["title"] = as_list("title")
+    msg["container-title"] = as_list("container-title")
+    msg["type"] = _CSL_TO_CROSSREF_TYPE.get(csl.get("type", ""), "other")
+    msg["author"] = [
+        {
+            "family": (a.get("family") or a.get("literal") or "").strip(),
+            "given": (a.get("given") or "").strip(),
+        }
+        for a in as_list("author")
+        if isinstance(a, dict)
+    ]
+    return msg
+
+
+_RESOLVER_URL_RE = re.compile(r"^https?://(?:dx\.)?doi\.org/", re.IGNORECASE)
+
+
+def _landing_url(msg: dict) -> str:
+    """The record's URL, unless it only points back at the DOI resolver.
+
+    Crossref's ``URL`` is always ``https://doi.org/<doi>``, which adds nothing
+    to the DOI. Other agencies give the registered landing page or file (for
+    #90 the PDF itself), which the PDF fetcher can download.
+    """
+    url = str(msg.get("URL") or "").strip()
+    return "" if _RESOLVER_URL_RE.match(url) else url
+
+
+_YEAR_RE = re.compile(r"\b(\d{4})\b")
+
+
+def _year(msg: dict) -> str:
+    """The publication year from the first date field that has one.
+
+    Crossref dates always carry ``date-parts``; CSL from other agencies may
+    have ``[[null]]`` there, or only a ``raw``/``literal`` string.
+    """
+    for key in ("published-print", "published-online", "issued", "posted"):
+        date = msg.get(key)
+        if not isinstance(date, dict):
+            continue
+        parts = date.get("date-parts")
+        if isinstance(parts, list) and parts and isinstance(parts[0], list):
+            if parts[0] and parts[0][0] is not None:
+                return str(parts[0][0])
+        for text_key in ("raw", "literal"):
+            m = _YEAR_RE.search(str(date.get(text_key) or ""))
+            if m:
+                return m.group(1)
+    return ""
+
+
+def _is_not_found(error: Exception) -> bool:
+    """Whether *error* from ``Crossref.works`` means CrossRef has no such DOI.
+
+    For a DOI lookup habanero raises ``httpx.HTTPStatusError`` on a 404;
+    its other paths turn a JSON error body into ``RequestError``. Both are
+    accepted, so a habanero update can't silently disable the fallback.
+    """
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code == 404
+    return isinstance(error, RequestError) and error.status_code == 404
+
+
 def fetch_by_doi(doi: str) -> BibEntry:
     # Accept pasted resolver URLs (https://doi.org/...) but store the bare DOI —
     # downstream code (PDF fetching, duplicate checks) expects ``10.xxxx/...``.
     doi = normalize_doi(doi, lower=False)
     cr = Crossref()
-    result = cr.works(ids=doi)
-    msg = result["message"]
+    try:
+        msg = cr.works(ids=doi)["message"]
+    except (httpx.HTTPStatusError, RequestError) as e:
+        if not _is_not_found(e):
+            raise
+        # Not a Crossref DOI: ask doi.org, which knows every agency's DOIs.
+        try:
+            msg = _fetch_csl(doi)
+        except httpx.HTTPStatusError as csl_error:
+            if csl_error.response.status_code == 404:
+                raise LookupError(f"DOI not found: {doi}") from None
+            raise
 
     def get_str(key: str) -> str:
         val = msg.get(key, "")
@@ -93,18 +221,7 @@ def fetch_by_doi(doi: str) -> BibEntry:
             author_parts.append(family)
     author_str = " and ".join(author_parts)
 
-    # Year
-    year = ""
-    date = (
-        msg.get("published-print")
-        or msg.get("published-online")
-        or msg.get("issued")
-        or msg.get("posted")
-    )
-    if date:
-        parts = date.get("date-parts", [[]])
-        if parts and parts[0]:
-            year = str(parts[0][0])
+    year = _year(msg)
 
     # Title
     titles = msg.get("title", [])
@@ -155,5 +272,6 @@ def fetch_by_doi(doi: str) -> BibEntry:
         year=year,
         journal=journal,
         doi=doi,
+        url=_landing_url(msg),
         raw_fields=raw,
     )

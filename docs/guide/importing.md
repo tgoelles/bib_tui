@@ -81,6 +81,12 @@ metadata online and builds the entry for you.
 This is the quickest way to add a paper you found in a browser or a reference
 list — copy the DOI, press <kbd>n</kbd> then <kbd>d</kbd>, paste, done.
 
+Metadata comes from CrossRef, which registers most journal DOIs. DOIs from
+other agencies — DataCite for datasets, theses, reports and other grey
+literature, or mEDRA — are looked up at doi.org instead. When their record
+links to a landing page or file, it is stored as the entry's `url`, so the
+PDF can be fetched from there (<kbd>p</kbd> then <kbd>f</kbd>).
+
 !!! tip "PDFs are fetched automatically"
 
     With **Auto-fetch PDF on import** enabled (the default), bibtui downloads the
@@ -103,7 +109,8 @@ Each selected PDF is scanned for an identifier — first in the embedded
 document metadata, then in the text of its first pages — and its metadata is
 fetched from the matching service:
 
-- **DOI** (first two pages) — CrossRef, the same pipeline as "Import by DOI".
+- **DOI** (first two pages) — CrossRef or doi.org, the same pipeline as
+  "Import by DOI".
 - **arXiv id** such as `arXiv:2301.12345` or `hep-th/9711200` — the arXiv API.
   The entry is stored as `@misc` with `eprint`, `archiveprefix` and
   `primaryclass` set, and the arXiv DOI (`10.48550/arXiv.…`).
