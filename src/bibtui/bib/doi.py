@@ -2,6 +2,7 @@ import re
 
 import httpx
 from habanero import Crossref
+from habanero.exceptions import RequestError
 
 from bibtui.utils.dates import now_date_added_value
 from bibtui.utils.doi import normalize_doi
@@ -135,6 +136,18 @@ def _landing_url(msg: dict) -> str:
     return "" if _RESOLVER_URL_RE.match(url) else url
 
 
+def _is_not_found(error: Exception) -> bool:
+    """Whether *error* from ``Crossref.works`` means CrossRef has no such DOI.
+
+    For a DOI lookup habanero raises ``httpx.HTTPStatusError`` on a 404;
+    its other paths turn a JSON error body into ``RequestError``. Both are
+    accepted, so a habanero update can't silently disable the fallback.
+    """
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code == 404
+    return isinstance(error, RequestError) and error.status_code == 404
+
+
 def fetch_by_doi(doi: str) -> BibEntry:
     # Accept pasted resolver URLs (https://doi.org/...) but store the bare DOI —
     # downstream code (PDF fetching, duplicate checks) expects ``10.xxxx/...``.
@@ -142,8 +155,8 @@ def fetch_by_doi(doi: str) -> BibEntry:
     cr = Crossref()
     try:
         msg = cr.works(ids=doi)["message"]
-    except httpx.HTTPStatusError as e:
-        if e.response.status_code != 404:
+    except (httpx.HTTPStatusError, RequestError) as e:
+        if not _is_not_found(e):
             raise
         # Not a Crossref DOI: ask doi.org, which knows every agency's DOIs.
         try:

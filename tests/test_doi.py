@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 import httpx
+from habanero.exceptions import RequestError
 
 import pytest
 
@@ -426,3 +427,76 @@ def test_crossref_resolver_url_is_not_stored() -> None:
     msg = _make_msg(URL="https://doi.org/10.1000/test")
     with patch("bibtui.bib.doi.Crossref", return_value=_mock_cr(msg)):
         assert fetch_by_doi("10.1000/test").url == ""
+
+
+# The tests above stub Crossref itself. These run habanero's real request
+# code against faked HTTP responses, so the exception it actually raises
+# for an unknown DOI is what the fallback has to catch. habanero and
+# bibtui.bib.doi share the httpx module, so one fake answers both by URL.
+
+
+def _fake_http(crossref_status: int, *, json_body: bool, calls: list[str]):
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        request = httpx.Request("GET", url)
+        if url.startswith("https://doi.org/"):
+            return httpx.Response(200, json=_DATACITE_CSL, request=request)
+        if json_body:
+            return httpx.Response(
+                crossref_status,
+                json={"status": "error", "message": [{"message": "Not found"}]},
+                request=request,
+            )
+        return httpx.Response(
+            crossref_status,
+            text="Resource not found.",
+            headers={"Content-Type": "text/plain"},
+            request=request,
+        )
+
+    return fake_get
+
+
+@pytest.mark.parametrize("json_body", [False, True])
+def test_real_habanero_404_triggers_doi_org_fallback(json_body: bool) -> None:
+    calls: list[str] = []
+    fake = _fake_http(404, json_body=json_body, calls=calls)
+    with patch("httpx.get", side_effect=fake):
+        e = fetch_by_doi("10.25966/nr2c-s697")
+    assert calls[0].startswith("https://api.crossref.org/works/10.25966/nr2c-s697")
+    assert calls[1] == "https://doi.org/10.25966/nr2c-s697"
+    assert e.key == "Flores2019"
+
+
+def test_real_habanero_server_error_is_not_masked() -> None:
+    calls: list[str] = []
+    fake = _fake_http(503, json_body=False, calls=calls)
+    with patch("httpx.get", side_effect=fake), pytest.raises(httpx.HTTPStatusError):
+        fetch_by_doi("10.1000/test")
+    assert not any(c.startswith("https://doi.org/") for c in calls)
+
+
+@pytest.mark.parametrize(
+    ("error", "fallback"),
+    [
+        (RequestError(404, "Resource not found."), True),
+        (RequestError(400, "Bad request"), False),
+    ],
+)
+def test_habanero_request_error_404_triggers_fallback(
+    error: RequestError, fallback: bool
+) -> None:
+    cr = MagicMock()
+    cr.works.side_effect = error
+    with (
+        patch("bibtui.bib.doi.Crossref", return_value=cr),
+        patch(
+            "bibtui.bib.doi.httpx.get", return_value=_csl_response(_DATACITE_CSL)
+        ) as doi_org,
+    ):
+        if fallback:
+            assert fetch_by_doi("10.25966/x").key == "Flores2019"
+        else:
+            with pytest.raises(RequestError):
+                fetch_by_doi("10.25966/x")
+    assert doi_org.called is fallback
