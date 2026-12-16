@@ -16,6 +16,24 @@ from bibtui.widgets.entry_list import EntryList
 
 
 @pytest.fixture(autouse=True)
+def _isolated_config(tmp_path_factory, monkeypatch):
+    """Point every test at its own config.toml, never the real
+    ~/.config/bibtui/config.toml (#86). Starting the app reads it (theme,
+    columns, PDF folder) and writes it (recent files, sort order, split
+    size), so tests would otherwise depend on, and litter, the developer's
+    config. The file exists, like a configured install: without one (as on
+    CI) the first-run dialog opens and swallows a test's key presses. Update
+    checks are off so no test can reach PyPI.
+
+    A test that needs a specific config writes its own and points
+    ``CONFIG_PATH`` at it; one that tests the first run deletes this file.
+    It lives in a folder of its own, so a test's ``tmp_path`` stays empty."""
+    config_file = tmp_path_factory.mktemp("config") / "config.toml"
+    config_file.write_text("[updates]\ncheck_for_updates = false\n", encoding="utf-8")
+    monkeypatch.setattr("bibtui.utils.config.CONFIG_PATH", config_file)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_filters_path(tmp_path, monkeypatch):
     """Point every test at its own filters.toml, never the real
     ~/.config/bibtui/filters.toml on the developer's machine — its active
