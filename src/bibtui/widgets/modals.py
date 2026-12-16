@@ -1770,7 +1770,7 @@ _HELP_PARTS = [
                     (
                         None,
                         "Plain text searches whole words in title, author and "
-                        "keywords, and any part of the cite key. Several terms "
+                        "keywords, and in the cite key (smith, 2020). Several terms "
                         "are ANDed (writing AND is optional); see Boolean search "
                         "for OR and NOT.",
                     ),
@@ -1798,7 +1798,7 @@ _HELP_PARTS = [
                     ("ice*", "Words starting with ice: iceberg, icefield"),
                     ("*berg", "Words ending in berg: iceberg"),
                     ('"sea ice"', "The phrase, also sea-ice"),
-                    (None, "Cite keys and URLs match any part: c:2025."),
+                    (None, "c: and u: match any part: c:oell, u:arxiv."),
                 ],
             ),
             (

@@ -4,8 +4,10 @@ A query is a list of terms. A term is a plain word (searched in title, author,
 keywords and cite key) or ``prefix:value`` for one field (``a:smith``,
 ``y:2010-``). Text matches whole words, as in Web of Science: ``ice`` finds
 "ice" and "ice-sheet" but not "price" or "iceberg"; ``ice*`` finds words
-starting with "ice"; ``"sea ice"`` finds the phrase. Cite keys and URLs aren't
-prose and keep matching any part (``c:2020``). Terms combine with boolean
+starting with "ice"; ``"sea ice"`` finds the phrase. A plain word also finds
+whole words of the cite key, where letters and digits are separate words
+(``smith``, ``2020`` and ``smith2020`` find "Smith2020a"). The ``c:`` and
+``u:`` prefixes match any part (``c:oell``). Terms combine with boolean
 operators, as in Web of Science's Advanced Search::
 
     a:(smith OR jones) k:ice              either author, tagged ice
@@ -228,7 +230,17 @@ def _rating_matches(rating: int, value: str) -> bool:
 _TERM_PARTS = re.compile(r"(\*|[^\w*]+)")
 
 
-def _word_matcher(value: str) -> Callable[[str], bool]:
+# Lookarounds for a word edge. In a cite key a switch between letters and
+# digits is an edge too, so "smith" and "2020" are words of "smith2020a".
+_NOT_AFTER_WORD = r"(?<!\w)"
+_NOT_BEFORE_WORD = r"(?!\w)"
+_NOT_AFTER_LETTER = r"(?<![^\W\d_])"
+_NOT_BEFORE_LETTER = r"(?![^\W\d_])"
+_NOT_AFTER_DIGIT = r"(?<!\d)"
+_NOT_BEFORE_DIGIT = r"(?!\d)"
+
+
+def _word_matcher(value: str, *, digit_edges: bool = False) -> Callable[[str], bool]:
     """Return a test for whether a (lower-cased) text contains *value* as
     whole words.
 
@@ -239,6 +251,9 @@ def _word_matcher(value: str) -> Callable[[str], bool]:
       in the text, so ``"sea ice"``, ``ice-sheet`` and ``o'brien`` also find
       "sea-ice", "ice sheet" and "O’Brien" (typographic apostrophe).
     * Punctuation at the start or end must be there as typed (``c++``).
+    * With *digit_edges* (for cite keys), a switch between letters and digits
+      is also a word edge: ``smith`` and ``2020`` find "smith2020a", ``ice``
+      doesn't find "price2020".
 
     A value with no word characters at all (``#``, ``--``) is matched as a
     plain substring.
@@ -255,11 +270,29 @@ def _word_matcher(value: str) -> Callable[[str], bool]:
         else:
             regex.append(re.escape(part))
     if re.match(r"\w", value):
-        regex.insert(0, r"(?<!\w)")
+        regex.insert(0, _start_edge(value[0], digit_edges))
     if re.search(r"\w$", value):
-        regex.append(r"(?!\w)")
+        regex.append(_end_edge(value[-1], digit_edges))
     search = re.compile("".join(regex)).search
     return lambda text: search(text) is not None
+
+
+def _start_edge(char: str, digit_edges: bool) -> str:
+    """The lookbehind for a word edge before a term starting with *char*."""
+    if digit_edges and char.isdigit():
+        return _NOT_AFTER_DIGIT
+    if digit_edges and char.isalpha():
+        return _NOT_AFTER_LETTER
+    return _NOT_AFTER_WORD
+
+
+def _end_edge(char: str, digit_edges: bool) -> str:
+    """The lookahead for a word edge after a term ending in *char*."""
+    if digit_edges and char.isdigit():
+        return _NOT_BEFORE_DIGIT
+    if digit_edges and char.isalpha():
+        return _NOT_BEFORE_LETTER
+    return _NOT_BEFORE_WORD
 
 
 def _term_matcher(field: str | None, value: str) -> Matcher:
@@ -268,11 +301,12 @@ def _term_matcher(field: str | None, value: str) -> Matcher:
     if field in (None, "title", "author", "keywords", "journal"):
         words = _word_matcher(value)
         if field is None:
+            key_words = _word_matcher(value, digit_edges=True)
             return lambda entry: (
                 words(entry.title_plain.lower())
                 or words(decode_latex(entry.author).lower())
                 or words(entry.keywords.lower())
-                or value in entry.key.lower()
+                or key_words(entry.key.lower())
             )
         if field == "title":
             return lambda entry: words(entry.title_plain.lower())
@@ -285,10 +319,12 @@ def _term_matcher(field: str | None, value: str) -> Matcher:
         )
     if field == "year":
         return lambda entry: _year_matches(entry.year, value)
-    if field == "url":
-        return lambda entry: value in entry.url.lower()
-    if field == "citekey":
-        return lambda entry: value in entry.key.lower()
+    if field in ("url", "citekey"):
+        # Any part matches already, so a "*" (typed out of habit) adds nothing.
+        part = value.replace("*", "")
+        if field == "url":
+            return lambda entry: part in entry.url.lower()
+        return lambda entry: part in entry.key.lower()
     if field == "read_state":
         # Exact match, not substring: "read" and "to-read" are distinct
         # states and a substring match would conflate them.

@@ -40,8 +40,11 @@ add a `*` when you want both.
   and `a:o'brien` finds "O’Brien" with a typographic apostrophe.
 - LaTeX is decoded first, so `a:schöner` finds `Sch{\"o}ner` and
   `t:façades` finds `Fa\c{c}ades`.
-- Cite keys and URLs aren't prose: `c:` and `u:` match any part
-  (`c:2025`, `u:arxiv`), and a plain word also finds any part of a cite key.
+- A plain word also finds whole words of the cite key, where letters and
+  digits count as separate words: `smith`, `2020` and `smith2020` find
+  `Smith2020a`, but `ice` doesn't find `Price2020`.
+- Cite keys and URLs aren't prose, so `c:` and `u:` match any part
+  (`c:oell`, `u:arxiv`); a `*` there is ignored.
 
 While you type, a half-written word matches nothing until it's complete
 (`gla` doesn't find "glacier"); type `gla*` to see matches early.

@@ -383,5 +383,39 @@ def test_cite_keys_and_urls_keep_matching_any_part() -> None:
     assert matches_query(e, "c:2025")
     assert matches_query(e, "c:oell")
     assert matches_query(e, "u:5194/tc")
-    # A plain word also looks at the cite key, as a substring.
-    assert matches_query(e, "goelles2025")
+
+
+def test_star_is_ignored_in_cite_keys_and_urls() -> None:
+    e = _entry(key="Smith2020a", url="https://arxiv.org/abs/1")
+    assert matches_query(e, "c:smith*")
+    assert matches_query(e, "c:*2020*")
+    assert matches_query(e, "u:arxiv*")
+    assert not matches_query(e, "c:jones*")
+
+
+@pytest.mark.parametrize(
+    ("query", "matches"),
+    [
+        # Letters and digits are separate words of a cite key.
+        ("smith", True),
+        ("2020", True),
+        ("smith2020", True),
+        ("smith2020a", True),
+        ("smi*", True),
+        ("*ith", True),
+        # No hits inside a word of the key.
+        ("ith", False),
+        ("202", False),
+        ("smith202", False),
+    ],
+)
+def test_plain_word_matches_whole_words_of_the_cite_key(
+    query: str, matches: bool
+) -> None:
+    e = _entry(key="Smith2020a", title="", author="", keywords="")
+    assert matches_query(e, query) is matches
+
+
+def test_plain_word_does_not_match_inside_a_cite_key() -> None:
+    e = _entry(key="Price2020", title="Glaciers")
+    assert not matches_query(e, "ice")

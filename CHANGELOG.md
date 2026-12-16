@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Search matches whole words** ([#88](https://github.com/tgoelles/bib_tui/issues/88)) — like Web of Science, `ice` now finds "ice" and "ice-sheet" but no longer "price", "Alice" or "iceberg". Use `*` for any run of letters (`ice*`, `glacier*` for plurals, `*berg`) and quotes for a phrase (`"sea ice"`, which also finds "sea-ice"). Authors are LaTeX-decoded before matching, so `a:schöner` finds `Sch{\"o}ner`. Cite keys and URLs still match any part (`c:2025`). **Saved filters** that relied on part-word matches (e.g. `t:glac`) need a `*`. While typing, a half-written word matches nothing until it's complete.
+- **Search matches whole words** ([#88](https://github.com/tgoelles/bib_tui/issues/88)) — like Web of Science, `ice` now finds "ice" and "ice-sheet" but no longer "price", "Alice" or "iceberg". Use `*` for any run of letters (`ice*`, `glacier*` for plurals, `*berg`) and quotes for a phrase (`"sea ice"`, which also finds "sea-ice"). Authors are LaTeX-decoded before matching, so `a:schöner` finds `Sch{\"o}ner`. A plain word finds whole words of the cite key too, with letters and digits as separate words (`smith` and `2020` find `Smith2020a`, `ice` no longer finds `Price2020`); `c:` and `u:` still match any part (`c:oell`), and ignore a `*`. **Saved filters** that relied on part-word matches (e.g. `t:glac`) need a `*`. While typing, a half-written word matches nothing until it's complete.
 
 ## [1.2.0] - 2026-10-30
 
