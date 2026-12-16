@@ -33,7 +33,6 @@ from bibtui.utils.clipboard import copy_to_os_clipboard
 from bibtui.utils.dates import extract_date_added, now_date_added_value
 from bibtui.utils.doi import normalize_doi
 from bibtui.utils.config import (
-    CONFIG_PATH,
     Config,
     clamp_detail_panel_percent,
     is_first_run,
@@ -419,7 +418,7 @@ class BibTuiApp(App):
         except Exception:
             pass  # Missing file or permission error — silently skip backup
         try:
-            self._entries = parser.load(self._bib_path)
+            self._entries, duplicates = parser.load_library(self._bib_path)
             entry_list = self.query_one(EntryList)
             entry_list.set_pdf_base_dir(self._config.pdf_base_dir)
             detail = self.query_one(EntryDetail)
@@ -428,6 +427,13 @@ class BibTuiApp(App):
             entry_list.refresh_entries(self._entries)
             self._restore_active_filter(entry_list)
             self.notify(f"Loaded {len(self._entries)} entries.", timeout=3)
+            if duplicates:
+                self.notify(
+                    parser.duplicate_keys_message(duplicates),
+                    title="Duplicate cite keys",
+                    severity="warning",
+                    timeout=15,
+                )
         except Exception as e:
             self.notify(f"Error loading file: {e}", severity="error")
         self.query_one(DataTable).focus()
@@ -1520,7 +1526,7 @@ class BibTuiApp(App):
     def _show_first_run(self) -> None:
         def _after_welcome(open_settings: bool | None) -> None:
             # Always persist an empty config so this modal never appears again.
-            if not CONFIG_PATH.exists():
+            if is_first_run():
                 save_config(self._config)
             if open_settings:
                 self.push_screen(SettingsModal(self._config), self._on_settings_done)
