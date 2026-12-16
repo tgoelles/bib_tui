@@ -319,3 +319,16 @@ def test_duplicate_keys_message() -> None:
     several = parser.duplicate_keys_message({f"k{i}": 2 for i in range(7)})
     assert several.startswith("7 cite keys are used by more than one entry")
     assert "'k0', 'k1', 'k2', 'k3', 'k4', …" in several
+
+
+def test_load_library_ignores_repeated_string_macros(tmp_path) -> None:
+    """A repeated @string hides no entry, so it is not reported (#83)."""
+    path = tmp_path / "strings.bib"
+    path.write_text(
+        '@string{jgr = "J. Geophys. Res."}\n@string{jgr = "J. Geophys. Res."}\n'
+        "@article{a, title={1}, journal=jgr}\n",
+        encoding="utf-8",
+    )
+    entries, duplicates = parser.load_library(str(path))
+    assert [e.key for e in entries] == ["a"]
+    assert duplicates == {}

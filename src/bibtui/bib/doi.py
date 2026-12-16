@@ -1,4 +1,5 @@
 import re
+from urllib.parse import quote
 
 import httpx
 from habanero import Crossref
@@ -91,7 +92,8 @@ def _fetch_csl(doi: str) -> dict:
     but doi.org answers for every registration agency with CSL-JSON (#90).
     """
     resp = httpx.get(
-        f"https://doi.org/{doi}",
+        # Percent-encode so a "#", "?" or "%" in the DOI stays in the path.
+        f"https://doi.org/{quote(doi, safe='/')}",
         headers={
             "Accept": "application/vnd.citationstyles.csl+json",
             "User-Agent": "bibtui (https://github.com/tgoelles/bib_tui)",
@@ -100,7 +102,17 @@ def _fetch_csl(doi: str) -> dict:
         timeout=20,
     )
     resp.raise_for_status()
-    csl = resp.json()
+    # Agencies without content negotiation make doi.org redirect to the HTML
+    # landing page with a 200, so the body may not be CSL-JSON at all.
+    no_metadata = LookupError(f"No metadata available for DOI: {doi}")
+    if "json" not in resp.headers.get("Content-Type", "").lower():
+        raise no_metadata
+    try:
+        csl = resp.json()
+    except ValueError:
+        raise no_metadata from None
+    if not isinstance(csl, dict):
+        raise no_metadata
 
     def as_list(key: str) -> list:
         value = csl.get(key)
@@ -117,7 +129,8 @@ def _fetch_csl(doi: str) -> dict:
             "family": (a.get("family") or a.get("literal") or "").strip(),
             "given": (a.get("given") or "").strip(),
         }
-        for a in csl.get("author", [])
+        for a in as_list("author")
+        if isinstance(a, dict)
     ]
     return msg
 
@@ -134,6 +147,30 @@ def _landing_url(msg: dict) -> str:
     """
     url = str(msg.get("URL") or "").strip()
     return "" if _RESOLVER_URL_RE.match(url) else url
+
+
+_YEAR_RE = re.compile(r"\b(\d{4})\b")
+
+
+def _year(msg: dict) -> str:
+    """The publication year from the first date field that has one.
+
+    Crossref dates always carry ``date-parts``; CSL from other agencies may
+    have ``[[null]]`` there, or only a ``raw``/``literal`` string.
+    """
+    for key in ("published-print", "published-online", "issued", "posted"):
+        date = msg.get(key)
+        if not isinstance(date, dict):
+            continue
+        parts = date.get("date-parts")
+        if isinstance(parts, list) and parts and isinstance(parts[0], list):
+            if parts[0] and parts[0][0] is not None:
+                return str(parts[0][0])
+        for text_key in ("raw", "literal"):
+            m = _YEAR_RE.search(str(date.get(text_key) or ""))
+            if m:
+                return m.group(1)
+    return ""
 
 
 def _is_not_found(error: Exception) -> bool:
@@ -184,18 +221,7 @@ def fetch_by_doi(doi: str) -> BibEntry:
             author_parts.append(family)
     author_str = " and ".join(author_parts)
 
-    # Year
-    year = ""
-    date = (
-        msg.get("published-print")
-        or msg.get("published-online")
-        or msg.get("issued")
-        or msg.get("posted")
-    )
-    if date:
-        parts = date.get("date-parts", [[]])
-        if parts and parts[0]:
-            year = str(parts[0][0])
+    year = _year(msg)
 
     # Title
     titles = msg.get("title", [])

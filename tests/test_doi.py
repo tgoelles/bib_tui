@@ -500,3 +500,68 @@ def test_habanero_request_error_404_triggers_fallback(
             with pytest.raises(RequestError):
                 fetch_by_doi("10.25966/x")
     assert doi_org.called is fallback
+
+
+def _fallback(response: httpx.Response):
+    return (
+        patch("bibtui.bib.doi.Crossref", return_value=_crossref_404()),
+        patch("bibtui.bib.doi.httpx.get", return_value=response),
+    )
+
+
+def test_html_landing_page_raises_clear_lookup_error() -> None:
+    """Agencies without CSL make doi.org redirect to an HTML page with a 200."""
+    html = httpx.Response(
+        200,
+        text="<html>landing page</html>",
+        headers={"Content-Type": "text/html; charset=utf-8"},
+        request=httpx.Request("GET", "https://doi.org/x"),
+    )
+    cr, get = _fallback(html)
+    with cr, get, pytest.raises(LookupError, match="No metadata available"):
+        fetch_by_doi("10.11501/x")
+
+
+@pytest.mark.parametrize("payload", [[1, 2], "text"])
+def test_non_object_csl_raises_clear_lookup_error(payload) -> None:
+    cr, get = _fallback(_csl_response(payload))
+    with cr, get, pytest.raises(LookupError, match="No metadata available"):
+        fetch_by_doi("10.11501/x")
+
+
+def test_csl_with_null_author() -> None:
+    cr, get = _fallback(_csl_response({**_DATACITE_CSL, "author": None}))
+    with cr, get:
+        assert fetch_by_doi("10.25966/x").author == ""
+
+
+@pytest.mark.parametrize(
+    ("doi", "url"),
+    [
+        ("10.1234/abc#1", "https://doi.org/10.1234/abc%231"),
+        ("10.1234/a?b", "https://doi.org/10.1234/a%3Fb"),
+        ("10.1234/50%off", "https://doi.org/10.1234/50%25off"),
+    ],
+)
+def test_doi_org_url_is_percent_encoded(doi: str, url: str) -> None:
+    cr, get = _fallback(_csl_response(_DATACITE_CSL))
+    with cr, get as mock_get:
+        fetch_by_doi(doi)
+    assert mock_get.call_args.args[0] == url
+
+
+@pytest.mark.parametrize(
+    ("issued", "year"),
+    [
+        ({"date-parts": [[None]]}, ""),
+        ({"date-parts": [[None]], "raw": "2018-05"}, "2018"),
+        ({"literal": "Spring 2017"}, "2017"),
+        ({"date-parts": [[]]}, ""),
+    ],
+)
+def test_csl_year_edge_cases(issued: dict, year: str) -> None:
+    cr, get = _fallback(_csl_response({**_DATACITE_CSL, "issued": issued}))
+    with cr, get:
+        e = fetch_by_doi("10.25966/x")
+    assert e.year == year
+    assert "None" not in e.key

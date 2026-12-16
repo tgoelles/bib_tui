@@ -556,7 +556,11 @@ def load_library(path: str) -> tuple[list[BibEntry], dict[str, int]]:
     lib = bibtexparser.parse_file(path)
     duplicates: dict[str, int] = {}
     for block in lib.failed_blocks:
-        if isinstance(block, bpmodel.DuplicateBlockKeyBlock):
+        # Repeated @string macros are DuplicateBlockKeyBlocks too, but they
+        # hide no entry.
+        if isinstance(block, bpmodel.DuplicateBlockKeyBlock) and isinstance(
+            block.ignore_error_block, bpmodel.Entry
+        ):
             duplicates[block.key] = duplicates.get(block.key, 1) + 1
     return [_to_bib_entry(e) for e in lib.entries], duplicates
 
