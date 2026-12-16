@@ -1,5 +1,6 @@
 import re
 
+import httpx
 from habanero import Crossref
 
 from bibtui.utils.dates import now_date_added_value
@@ -67,13 +68,90 @@ def _journal_for_preprint(msg: dict, doi: str, cr: Crossref) -> str:
         return ""
 
 
+# CSL-JSON item types (from doi.org content negotiation) mapped to the
+# Crossref types fetch_by_doi already understands.
+_CSL_TO_CROSSREF_TYPE = {
+    "article-journal": "journal-article",
+    "paper-conference": "proceedings-article",
+    "book": "book",
+    "chapter": "book-chapter",
+    "thesis": "dissertation",
+    "report": "report",
+    "dataset": "dataset",
+}
+
+
+def _fetch_csl(doi: str) -> dict:
+    """Metadata for *doi* from doi.org content negotiation, shaped like a
+    Crossref message.
+
+    Crossref only knows DOIs that Crossref registered. Others (DataCite for
+    datasets, theses, reports and much grey literature; mEDRA; …) 404 there,
+    but doi.org answers for every registration agency with CSL-JSON (#90).
+    """
+    resp = httpx.get(
+        f"https://doi.org/{doi}",
+        headers={
+            "Accept": "application/vnd.citationstyles.csl+json",
+            "User-Agent": "bibtui (https://github.com/tgoelles/bib_tui)",
+        },
+        follow_redirects=True,
+        timeout=20,
+    )
+    resp.raise_for_status()
+    csl = resp.json()
+
+    def as_list(key: str) -> list:
+        value = csl.get(key)
+        if not value:
+            return []
+        return value if isinstance(value, list) else [value]
+
+    msg = dict(csl)
+    msg["title"] = as_list("title")
+    msg["container-title"] = as_list("container-title")
+    msg["type"] = _CSL_TO_CROSSREF_TYPE.get(csl.get("type", ""), "other")
+    msg["author"] = [
+        {
+            "family": (a.get("family") or a.get("literal") or "").strip(),
+            "given": (a.get("given") or "").strip(),
+        }
+        for a in csl.get("author", [])
+    ]
+    return msg
+
+
+_RESOLVER_URL_RE = re.compile(r"^https?://(?:dx\.)?doi\.org/", re.IGNORECASE)
+
+
+def _landing_url(msg: dict) -> str:
+    """The record's URL, unless it only points back at the DOI resolver.
+
+    Crossref's ``URL`` is always ``https://doi.org/<doi>``, which adds nothing
+    to the DOI. Other agencies give the registered landing page or file (for
+    #90 the PDF itself), which the PDF fetcher can download.
+    """
+    url = str(msg.get("URL") or "").strip()
+    return "" if _RESOLVER_URL_RE.match(url) else url
+
+
 def fetch_by_doi(doi: str) -> BibEntry:
     # Accept pasted resolver URLs (https://doi.org/...) but store the bare DOI —
     # downstream code (PDF fetching, duplicate checks) expects ``10.xxxx/...``.
     doi = normalize_doi(doi, lower=False)
     cr = Crossref()
-    result = cr.works(ids=doi)
-    msg = result["message"]
+    try:
+        msg = cr.works(ids=doi)["message"]
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code != 404:
+            raise
+        # Not a Crossref DOI: ask doi.org, which knows every agency's DOIs.
+        try:
+            msg = _fetch_csl(doi)
+        except httpx.HTTPStatusError as csl_error:
+            if csl_error.response.status_code == 404:
+                raise LookupError(f"DOI not found: {doi}") from None
+            raise
 
     def get_str(key: str) -> str:
         val = msg.get(key, "")
@@ -155,5 +233,6 @@ def fetch_by_doi(doi: str) -> BibEntry:
         year=year,
         journal=journal,
         doi=doi,
+        url=_landing_url(msg),
         raw_fields=raw,
     )

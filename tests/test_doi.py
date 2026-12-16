@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock, patch
 
+import httpx
+
 import pytest
 
 from bibtui.bib.doi import fetch_by_doi
@@ -314,3 +316,113 @@ def test_fetch_by_doi_strips_resolver_url() -> None:
         e = fetch_by_doi("https://doi.org/10.5194/egusphere-2026-3551")
     assert e.doi == "10.5194/egusphere-2026-3551"
     cr.works.assert_called_once_with(ids="10.5194/egusphere-2026-3551")
+
+
+# ---------------------------------------------------------------------------
+# DOIs Crossref doesn't know (DataCite etc.) fall back to doi.org (#90)
+# ---------------------------------------------------------------------------
+
+_DATACITE_CSL = {
+    "type": "article-journal",
+    "author": [
+        {"family": "Flores", "given": "Africa"},
+        {"family": "Thapa", "given": "Rajesh "},
+    ],
+    "issued": {"date-parts": [[2019]]},
+    "container-title": "NASA",
+    "DOI": "10.25966/NR2C-S697",
+    "publisher": "NASA",
+    "title": "Synthetic Aperture Radar (SAR) Handbook",
+    "URL": "https://gis1.servirglobal.net/TrainingMaterials/SAR/SARHB_FullRes.pdf",
+}
+
+
+def _http_error(status: int, url: str = "https://api.crossref.org/works/x"):
+    request = httpx.Request("GET", url)
+    response = httpx.Response(status, request=request)
+    return httpx.HTTPStatusError(str(status), request=request, response=response)
+
+
+def _crossref_404():
+    cr = MagicMock()
+    cr.works.side_effect = _http_error(404)
+    return cr
+
+
+def _csl_response(payload: dict, status: int = 200):
+    return httpx.Response(
+        status, json=payload, request=httpx.Request("GET", "https://doi.org/x")
+    )
+
+
+def test_datacite_doi_falls_back_to_doi_org() -> None:
+    with (
+        patch("bibtui.bib.doi.Crossref", return_value=_crossref_404()),
+        patch(
+            "bibtui.bib.doi.httpx.get", return_value=_csl_response(_DATACITE_CSL)
+        ) as get,
+    ):
+        e = fetch_by_doi("https://doi.org/10.25966/nr2c-s697")
+    assert get.call_args.args[0] == "https://doi.org/10.25966/nr2c-s697"
+    assert "csl+json" in get.call_args.kwargs["headers"]["Accept"]
+    assert e.doi == "10.25966/nr2c-s697"
+    assert e.title == "Synthetic Aperture Radar (SAR) Handbook"
+    assert e.author == "Flores, Africa and Thapa, Rajesh"  # names stripped
+    assert e.year == "2019"
+    assert e.journal == "NASA"
+    assert e.entry_type == "article"
+    assert e.key == "Flores2019"
+    assert e.raw_fields["publisher"] == "NASA"
+    # The registered URL is kept, so the PDF fetcher can download it.
+    assert e.url.endswith("SARHB_FullRes.pdf")
+
+
+@pytest.mark.parametrize(
+    ("csl_type", "expected"),
+    [
+        ("article-journal", "article"),
+        ("paper-conference", "inproceedings"),
+        ("book", "book"),
+        ("chapter", "incollection"),
+        ("thesis", "phdthesis"),
+        ("report", "techreport"),
+        ("dataset", "misc"),
+        ("software", "misc"),
+    ],
+)
+def test_csl_entry_types(csl_type: str, expected: str) -> None:
+    with (
+        patch("bibtui.bib.doi.Crossref", return_value=_crossref_404()),
+        patch(
+            "bibtui.bib.doi.httpx.get",
+            return_value=_csl_response({**_DATACITE_CSL, "type": csl_type}),
+        ),
+    ):
+        assert fetch_by_doi("10.25966/x").entry_type == expected
+
+
+def test_unknown_doi_raises_lookup_error() -> None:
+    with (
+        patch("bibtui.bib.doi.Crossref", return_value=_crossref_404()),
+        patch("bibtui.bib.doi.httpx.get", return_value=_csl_response({}, status=404)),
+        pytest.raises(LookupError, match="DOI not found"),
+    ):
+        fetch_by_doi("10.99999/nope")
+
+
+def test_crossref_server_error_is_not_masked() -> None:
+    cr = MagicMock()
+    cr.works.side_effect = _http_error(503)
+    with (
+        patch("bibtui.bib.doi.Crossref", return_value=cr),
+        patch("bibtui.bib.doi.httpx.get") as get,
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        fetch_by_doi("10.1000/test")
+    get.assert_not_called()
+
+
+def test_crossref_resolver_url_is_not_stored() -> None:
+    msg = _make_msg(URL="https://doi.org/10.1000/test")
+    with patch("bibtui.bib.doi.Crossref", return_value=_mock_cr(msg)):
+        assert fetch_by_doi("10.1000/test").url == ""
