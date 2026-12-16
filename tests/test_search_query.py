@@ -419,3 +419,29 @@ def test_plain_word_matches_whole_words_of_the_cite_key(
 def test_plain_word_does_not_match_inside_a_cite_key() -> None:
     e = _entry(key="Price2020", title="Glaciers")
     assert not matches_query(e, "ice")
+
+
+@pytest.mark.parametrize(
+    ("query", "title", "matches"),
+    [
+        # Several stars, and stars with common letters between them, used to
+        # backtrack exponentially and freeze the search box.
+        ("t:**********x", "a" * 200, False),
+        ("t:*a*a*a*a*a*a*a*a*q", "a" * 200, False),
+        ("t:*a*a*a*a*a*a*a*a*q", "a" * 200 + "q", True),
+        ('t:"*a*a*a*a*q *a*a*a*a*q"', " ".join(["a" * 60] * 4), False),
+        # Same results as one \w* per star.
+        ("t:**ice**", "Icebergs", True),
+        ("t:g*a*r", "Glacier", True),
+        ("t:g*a*r", "Glaciers", False),
+        ("t:g*c*s", "Glaciers", True),
+        ("t:a*a", "Aa", True),
+        ("t:a*a*a", "Aa", False),
+    ],
+)
+def test_wildcards_are_fast_and_exact(query: str, title: str, matches: bool) -> None:
+    assert matches_query(_entry(title=title), query) is matches
+
+
+def test_plain_wildcard_matches_cite_key() -> None:
+    assert matches_query(_entry(key="Iceberg2020", title="Melt"), "ice*")

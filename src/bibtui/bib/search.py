@@ -226,8 +226,28 @@ def _rating_matches(rating: int, value: str) -> bool:
     return value.isdigit() and rating == int(value)
 
 
-# A term splits into runs of word characters, "*" wildcards, and anything else.
-_TERM_PARTS = re.compile(r"(\*|[^\w*]+)")
+# A term splits into words (word characters and "*" wildcards) and the
+# punctuation or spaces between them.
+_TERM_PARTS = re.compile(r"([^\w*]+)")
+
+
+def _glob_regex(word: str) -> str:
+    """The regex for one search word with ``*`` wildcards, without edges.
+
+    Naively each ``*`` becomes ``\\w*``, but several of those in a row (or
+    with only common letters between them) backtrack exponentially: ``******x``
+    against one long word takes seconds. As in :func:`fnmatch.translate`, the
+    text between two stars is instead found at its first occurrence, in an
+    atomic group that is never retried. That is always the best place for it,
+    so the result is the same, in linear time per start position.
+    """
+    segments = re.sub(r"\*+", "*", word).split("*")
+    regex = re.escape(segments[0])
+    for segment in segments[1:-1]:
+        regex += rf"(?>\w*?{re.escape(segment)})"
+    if len(segments) > 1:
+        regex += r"\w*" + re.escape(segments[-1])
+    return regex
 
 
 # Lookarounds for a word edge. In a cite key a switch between letters and
@@ -260,12 +280,14 @@ def _word_matcher(value: str, *, digit_edges: bool = False) -> Callable[[str], b
     """
     if not re.search(r"[\w*]", value):
         return lambda text: value in text
-    parts = [p for p in _TERM_PARTS.split(value) if p]
+    # Words at even indices, separators at odd ones; an empty first or last
+    # word means the value starts or ends with punctuation.
+    parts = _TERM_PARTS.split(value)
     regex = []
     for i, part in enumerate(parts):
-        if part == "*":
-            regex.append(r"\w*")
-        elif re.fullmatch(r"[^\w*]+", part) and 0 < i < len(parts) - 1:
+        if i % 2 == 0:
+            regex.append(_glob_regex(part))
+        elif parts[i - 1] and parts[i + 1]:
             regex.append(r"\W+")
         else:
             regex.append(re.escape(part))
