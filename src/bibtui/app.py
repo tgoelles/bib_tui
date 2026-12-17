@@ -39,6 +39,7 @@ from bibtui.utils.config import (
     load_config,
     save_config,
 )
+from bibtui.utils.filestate import DiskState
 from bibtui.utils.filters import FilterStore, load_filters, save_filters
 from bibtui.utils.keymap import COMMAND_PALETTE, COPY_ENTRY, COPY_KEY
 from bibtui.utils.opener import open_with_default_app
@@ -55,6 +56,7 @@ from bibtui.widgets.modals import (
     DOIModal,
     EditModal,
     FetchPDFModal,
+    FileChangedModal,
     FilePickerModal,
     FilterPresetModal,
     FirstRunModal,
@@ -209,6 +211,10 @@ class BibTuiApp(App):
         self._bib_path = bib_path
         self._entries: list[BibEntry] = []
         self._dirty = False
+        # The .bib file as last loaded or written; see _check_disk.
+        self._disk: DiskState | None = None
+        self._disk_warned = False
+        self._last_duplicates: dict[str, int] = {}
         self._first_run = is_first_run()
         self._config: Config = load_config()
         self._filter_store: FilterStore = load_filters()
@@ -237,6 +243,7 @@ class BibTuiApp(App):
         self.call_after_refresh(self._mark_theme_initialized)
         if not self._config.theme:
             self._start_omarchy_sync()
+        self.set_interval(2, self._check_disk)
         if self._bib_path:
             self._update_title()
             self._record_recent_file(self._bib_path)
@@ -418,7 +425,8 @@ class BibTuiApp(App):
         except Exception:
             pass  # Missing file or permission error — silently skip backup
         try:
-            self._entries, duplicates = parser.load_library(self._bib_path)
+            self._read_library()
+            duplicates = self._last_duplicates
             entry_list = self.query_one(EntryList)
             entry_list.set_pdf_base_dir(self._config.pdf_base_dir)
             detail = self.query_one(EntryDetail)
@@ -437,6 +445,61 @@ class BibTuiApp(App):
         except Exception as e:
             self.notify(f"Error loading file: {e}", severity="error")
         self.query_one(DataTable).focus()
+
+    def _read_library(self) -> None:
+        """Parse the .bib file into ``_entries`` and remember its state on disk."""
+        # Snapshot taken before parsing: a change made while parsing is then
+        # noticed by the next check instead of slipping through.
+        disk = DiskState.of(self._bib_path)
+        self._entries, self._last_duplicates = parser.load_library(self._bib_path)
+        self._disk = disk
+        self._disk_warned = False
+        self._dirty = False
+
+    def _check_disk(self) -> None:
+        """Notice changes made to the .bib file by another program.
+
+        Runs every two seconds. Without unwritten changes the file is reloaded,
+        so edits from the CLI, an AI agent or ``git pull`` show up by
+        themselves. With unwritten changes it warns once; writing then asks
+        what to do (see :meth:`action_save`). Waits while a dialog is open,
+        since dialogs may hold entries that a reload would replace.
+        """
+        if self._disk is None or len(self.screen_stack) > 1:
+            return
+        if not self._disk.changed():
+            return
+        name = os.path.basename(self._bib_path)
+        if not self._dirty:
+            self._reload_from_disk()
+            self.notify(f"{name} changed on disk; reloaded.", timeout=4)
+        elif not self._disk_warned:
+            self._disk_warned = True
+            self.notify(
+                f"{name} was changed by another program. Writing will ask "
+                "whether to reload it or overwrite it.",
+                title="File changed on disk",
+                severity="warning",
+                timeout=10,
+            )
+
+    def _reload_from_disk(self) -> None:
+        """Load the .bib file again, keeping the cursor, filter and focus."""
+        try:
+            self._read_library()
+        except Exception as e:
+            self.notify(f"Error reloading file: {e}", severity="error")
+            return
+        entry_list = self.query_one(EntryList)
+        entry_list.refresh_entries(self._entries)
+        self.query_one(EntryDetail).show_entry(entry_list.selected_entry)
+        if self._last_duplicates:
+            self.notify(
+                parser.duplicate_keys_message(self._last_duplicates),
+                title="Duplicate cite keys",
+                severity="warning",
+                timeout=15,
+            )
 
     def _restore_active_filter(self, entry_list: EntryList) -> None:
         """Reactivate the last-active saved filter preset, if any still exists."""
@@ -519,8 +582,26 @@ class BibTuiApp(App):
         self._update_title()
 
     def action_save(self) -> None:
+        if self._disk is not None and self._disk.changed():
+            self.push_screen(
+                FileChangedModal(os.path.basename(self._bib_path)),
+                self._on_file_changed_choice,
+            )
+            return
+        self._write()
+
+    def _on_file_changed_choice(self, choice: str | None) -> None:
+        if choice == "reload":
+            self._reload_from_disk()
+            self.notify("Reloaded from disk; your unwritten changes were discarded.")
+        elif choice == "overwrite":
+            self._write()
+
+    def _write(self) -> None:
         try:
             parser.save(self._entries, self._bib_path)
+            self._disk = DiskState.of(self._bib_path)
+            self._disk_warned = False
             self._dirty = False
             self.notify("Written.", timeout=3)
         except Exception as e:

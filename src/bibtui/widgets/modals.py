@@ -322,6 +322,53 @@ class ConfirmModal(_BaseModal[bool]):
         self.dismiss(False)
 
 
+class FileChangedModal(_BaseModal["str | None"]):
+    """Asked on write when the .bib file was changed by another program.
+
+    Dismisses with ``"reload"``, ``"overwrite"`` or ``None`` (cancel).
+    """
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+
+    DEFAULT_CSS = """
+    FileChangedModal > Vertical {
+        width: 64;
+        border: double $warning;
+    }
+    FileChangedModal #btn-overwrite {
+        background: $error;
+        color: $text;
+    }
+    """
+
+    def __init__(self, filename: str, **kwargs):
+        super().__init__(**kwargs)
+        self._filename = filename
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("[bold]File changed on disk[/bold]", classes="modal-title")
+            yield Static(
+                f"{escape(self._filename)} was changed by another program since it "
+                "was loaded.\n\n"
+                "[bold]Reload[/bold] loads the file from disk and discards your "
+                "unwritten changes.\n"
+                "[bold]Overwrite[/bold] writes your version and discards the "
+                "other program's changes."
+            )
+            with Horizontal(classes="modal-buttons"):
+                yield Button("Reload", id="btn-reload", variant="primary")
+                yield Button("Overwrite", id="btn-overwrite")
+                yield Button("Cancel", id="btn-cancel")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        choice = {"btn-reload": "reload", "btn-overwrite": "overwrite"}
+        self.dismiss(choice.get(event.button.id or ""))
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class LibraryFetchConfirmModal(_BaseModal[tuple[bool, bool] | None]):
     """Confirm library PDF fetch and choose whether broken links may be overwritten."""
 

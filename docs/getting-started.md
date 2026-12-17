@@ -66,6 +66,13 @@ bibtui writes changes back to the **same `.bib` file** when you press
 diffs so untouched entries stay byte-for-byte identical — keeping your Git
 history clean.
 
+If another program changes the file while bibtui has it open — `git pull`, an
+editor, a script or an AI agent —
+bibtui notices within a few seconds. Without unwritten changes, it reloads the
+file by itself. With unwritten changes, it warns you, and pressing <kbd>w</kbd>
+asks whether to **reload** the file (discarding your changes) or **overwrite**
+it (discarding the other program's), so nothing is lost without asking.
+
 ## Where to next
 
 <div class="grid cards" markdown>
