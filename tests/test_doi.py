@@ -615,3 +615,22 @@ def test_csl_year_edge_cases(issued: dict, year: str) -> None:
         e = fetch_by_doi("10.25966/x")
     assert e.year == year
     assert "None" not in e.key
+
+
+def test_crossref_abstract_is_stored_clean() -> None:
+    msg = _make_msg(
+        abstract="<jats:title>Abstract</jats:title><jats:p>Ice &amp; snow.</jats:p>"
+    )
+    with patch("bibtui.bib.doi.Crossref", return_value=_mock_cr(msg)):
+        assert fetch_by_doi("10.1000/test").abstract == r"Ice \& snow."
+
+
+def test_csl_abstract_is_stored() -> None:
+    with (
+        patch("bibtui.bib.doi.Crossref", return_value=_crossref_404()),
+        patch(
+            "bibtui.bib.doi.httpx.get",
+            return_value=_csl_response({**_DATACITE_CSL, "abstract": "A handbook."}),
+        ),
+    ):
+        assert fetch_by_doi("10.25966/x").abstract == "A handbook."

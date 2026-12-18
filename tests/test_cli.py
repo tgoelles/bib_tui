@@ -640,3 +640,250 @@ def test_import_pdf_silences_pypdf_warnings(bib, tmp_path) -> None:
     [row] = json.loads(out.stdout)["results"]
     assert row["status"] == "no_identifier"
     assert out.stderr == ""
+
+
+# ---------------------------------------------------------------------------
+# fill: missing fields from the DOI
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def no_pause():
+    with patch("bibtui.cli._LOOKUP_PAUSE_SECONDS", 0):
+        yield
+
+
+def _meta(**fields) -> BibEntry:
+    entry = BibEntry(key="X", entry_type="article", title="Fetched title", year="2020")
+    for name, value in fields.items():
+        entry.set_field(name, value)
+    return entry
+
+
+def _fill(*args):
+    return run("fill", *args)
+
+
+def test_fill_abstract(bib, no_pause) -> None:
+    with patch(
+        "bibtui.bib.doi.fetch_by_doi", return_value=_meta(abstract="Firn densifies.")
+    ) as fetch:
+        result = _fill(bib, "Smith2020", "--fields", "abstract,title", "--json")
+    assert result.exit_code == 0, result.output
+    fetch.assert_called_once_with("10.1000/firn")
+    data = json.loads(result.stdout)
+    assert data["summary"]["filled"] == 1
+    assert data["results"][0]["fields"] == {"abstract": "Firn densifies."}  # title kept
+    entry = _entry(bib, "Smith2020")
+    assert entry.abstract == "Firn densifies."
+    assert entry.title == "Firn densification on {Greenland}"
+
+
+def test_fill_falls_back_to_openalex_for_abstracts(bib, no_pause) -> None:
+    with (
+        patch("bibtui.bib.doi.fetch_by_doi", return_value=_meta()),
+        patch(
+            "bibtui.bib.abstracts.fetch_openalex_abstract",
+            return_value="From OpenAlex.",
+        ) as oa,
+    ):
+        _fill(bib, "Smith2020", "--fields", "abstract")
+    oa.assert_called_once_with("10.1000/firn")
+    assert _entry(bib, "Smith2020").abstract == "From OpenAlex."
+
+
+def test_fill_nothing_found(bib, no_pause) -> None:
+    with (
+        patch("bibtui.bib.doi.fetch_by_doi", return_value=_meta()),
+        patch("bibtui.bib.abstracts.fetch_openalex_abstract", return_value=""),
+    ):
+        result = _fill(bib, "Smith2020", "--fields", "abstract", "--json")
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["results"][0]["status"] == "nothing_found"
+
+
+def test_fill_lists_no_doi_and_complete_only_for_named_keys(bib, no_pause) -> None:
+    with patch("bibtui.bib.doi.fetch_by_doi", return_value=_meta(abstract="A.")):
+        named = json.loads(
+            _fill(bib, "Jones2015", "Lee2010", "--fields", "pages", "--json").stdout
+        )
+        everything = json.loads(_fill(bib, "--fields", "abstract", "--json").stdout)
+    assert [(r["key"], r["status"]) for r in named["results"]] == [
+        ("Jones2015", "no_doi"),
+        ("Lee2010", "no_doi"),
+    ]
+    # Without keys only the entries looked up are listed, plus the summary.
+    assert [r["key"] for r in everything["results"]] == ["Smith2020"]
+    assert everything["summary"]["no_doi"] == 1  # Lee2010; Jones2015 has an abstract
+    assert everything["summary"]["complete"] == 1
+
+
+def test_fill_skips_a_doi_field_that_is_not_a_doi(tmp_path, no_pause) -> None:
+    path = tmp_path / "issn.bib"
+    path.write_text("@article{A, title={T}, doi={0022-1430}}\n", encoding="utf-8")
+    with patch("bibtui.bib.doi.fetch_by_doi") as fetch:
+        data = json.loads(
+            _fill(str(path), "A", "--fields", "abstract", "--json").stdout
+        )
+    fetch.assert_not_called()
+    assert data["results"][0]["status"] == "no_doi"
+
+
+def test_fill_query_restricts(bib, no_pause) -> None:
+    with patch(
+        "bibtui.bib.doi.fetch_by_doi", return_value=_meta(pages="1--2")
+    ) as fetch:
+        data = json.loads(
+            _fill(bib, "--query", "k:glaciers", "--fields", "pages", "--json").stdout
+        )
+    fetch.assert_not_called()  # Jones2015 matches but has no DOI
+    assert data["summary"]["no_doi"] == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (LookupError("DOI not found: x"), "not_found"),
+        (ConnectionError("offline"), "failed"),
+    ],
+)
+def test_fill_errors_exit_1_and_change_nothing(bib, no_pause, error, status) -> None:
+    before = Path(bib).read_text(encoding="utf-8")
+    with patch("bibtui.bib.doi.fetch_by_doi", side_effect=error):
+        result = _fill(bib, "Smith2020", "--fields", "abstract", "--json")
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["results"][0]["status"] == status
+    assert Path(bib).read_text(encoding="utf-8") == before
+
+
+def test_fill_dry_run(bib, no_pause) -> None:
+    before = Path(bib).read_text(encoding="utf-8")
+    with patch("bibtui.bib.doi.fetch_by_doi", return_value=_meta(abstract="A.")):
+        result = _fill(bib, "Smith2020", "--fields", "abstract", "--dry-run")
+    assert result.exit_code == 0
+    assert "filled\tSmith2020\tabstract" in result.stdout
+    assert Path(bib).read_text(encoding="utf-8") == before
+
+
+def test_fill_all_and_escaping(tmp_path, no_pause) -> None:
+    path = tmp_path / "bare.bib"
+    path.write_text("@article{A, doi={10.1000/a}}\n", encoding="utf-8")
+    fetched = _meta(journal="Ice & Snow", volume="3", pages="1--9", abstract="X.")
+    with patch("bibtui.bib.doi.fetch_by_doi", return_value=fetched):
+        result = _fill(str(path), "--fields", "all", "--json")
+    filled = json.loads(result.stdout)["results"][0]["fields"]
+    assert set(filled) == {"abstract", "title", "year", "journal", "volume", "pages"}
+    entry = _entry(str(path), "A")
+    assert entry.journal == r"Ice \& Snow"
+    assert entry.raw_fields["volume"] == "3"
+
+
+@pytest.mark.parametrize("fields", ["doi", "keywords,abstract", ""])
+def test_fill_rejects_other_fields(bib, fields: str) -> None:
+    assert _fill(bib, "--fields", fields).exit_code == 2
+
+
+def test_fill_unknown_key(bib) -> None:
+    result = _fill(bib, "smith2020", "--fields", "abstract")
+    assert result.exit_code == 3
+    assert "did you mean Smith2020?" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# set: change fields of one entry
+# ---------------------------------------------------------------------------
+
+
+def test_set_fields(bib) -> None:
+    result = run("set", bib, "Lee2010", "year=2011", "journal=Polar Notes", "--json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["changed"] == {
+        "year": {"old": "2010", "new": "2011"},
+        "journal": {"old": "", "new": "Polar Notes"},
+    }
+    entry = _entry(bib, "Lee2010")
+    assert (entry.year, entry.journal) == ("2011", "Polar Notes")
+
+
+def test_set_normalizes_doi_and_clears_fields(bib) -> None:
+    run("set", bib, "Smith2020", "doi=https://doi.org/10.1000/NEW", "pages=")
+    entry = _entry(bib, "Smith2020")
+    assert entry.doi == "10.1000/NEW"
+    assert "pages" not in entry.raw_fields
+    assert "pages" not in Path(bib).read_text(encoding="utf-8")
+
+
+def test_set_state_priority_rating_and_type(bib) -> None:
+    result = run(
+        "set",
+        bib,
+        "Lee2010",
+        "read_state=read",
+        "priority=high",
+        "rating=4",
+        "type=report",
+    )
+    assert result.exit_code == 0, result.output
+    entry = _entry(bib, "Lee2010")
+    assert (entry.read_state, entry.priority, entry.rating) == ("read", 1, 4)
+    assert entry.entry_type == "report"
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "key=Other",
+        "rating=9",
+        "read_state=done",
+        "priority=urgent",
+        "type=",
+        "bad name=x",
+        "novalue",
+    ],
+)
+def test_set_rejects(bib, assignment: str) -> None:
+    before = Path(bib).read_text(encoding="utf-8")
+    assert run("set", bib, "Lee2010", assignment).exit_code == 2
+    assert Path(bib).read_text(encoding="utf-8") == before
+
+
+def test_set_refuses_values_that_break_the_file(bib) -> None:
+    before = Path(bib).read_text(encoding="utf-8")
+    result = run("set", bib, "Lee2010", "note={oops")
+    assert result.exit_code == 2
+    assert "would break" in result.stderr
+    assert "Parsing of" not in result.stderr  # bibtexparser kept quiet
+    assert Path(bib).read_text(encoding="utf-8") == before
+
+
+def test_set_from_stdin(bib) -> None:
+    text = 'A "quoted" abstract — with 50 \\% and ünïcode.\n'
+    result = CliRunner().invoke(
+        main, ["set", bib, "Lee2010", "--stdin", "abstract"], input=text
+    )
+    assert result.exit_code == 0, result.output
+    assert _entry(bib, "Lee2010").abstract == text.strip()
+
+
+def test_set_dry_run_and_nothing_changed(bib) -> None:
+    before = Path(bib).read_text(encoding="utf-8")
+    result = run("set", bib, "Lee2010", "year=1999", "--dry-run")
+    assert "year: 2010 → 1999" in result.stdout
+    assert Path(bib).read_text(encoding="utf-8") == before
+    same = run("set", bib, "Lee2010", "year=2010")
+    assert same.exit_code == 0
+    assert "nothing changed" in same.stderr
+
+
+def test_set_unknown_key(bib) -> None:
+    result = run("set", bib, "lee2010", "year=1", "--json")
+    assert result.exit_code == 3
+    assert "did you mean Lee2010?" in json.loads(result.stdout)["message"]
+
+
+def test_set_keeps_the_rest_of_the_file(bib) -> None:
+    run("set", bib, "Lee2010", "year=2011")
+    text = Path(bib).read_text(encoding="utf-8")
+    assert '@string{jgr = "J. Geophys. Res."}' in text
+    assert "journal = jgr" in text
+    assert "pages = {1--10}" in text

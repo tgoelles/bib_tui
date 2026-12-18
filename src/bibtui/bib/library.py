@@ -1,10 +1,13 @@
 """Adding entries to a library, shared by the TUI and the CLI."""
 
+import re
+from collections.abc import Iterable
 from string import ascii_lowercase
 
 from bibtui.bib.latex import decode_latex
 from bibtui.bib.models import BibEntry
 from bibtui.utils.dates import extract_date_added, now_date_added_value
+from bibtui.utils.doi import normalize_doi
 
 
 def _normalized_title(title: str) -> str:
@@ -62,3 +65,59 @@ def prepare_import(entry: BibEntry, entries: list[BibEntry]) -> str | None:
     if not extract_date_added(entry.raw_fields):
         entry.raw_fields["date-added"] = now_date_added_value()
     return None
+
+
+# ── Filling in missing fields from a DOI ──────────────────────────────────
+
+# Fields ``fill`` can take from the DOI's metadata. Never doi, keywords,
+# file or the user's own fields (rating, read state, comment).
+FILLABLE_FIELDS = (
+    "abstract",
+    "title",
+    "author",
+    "year",
+    "journal",
+    "volume",
+    "number",
+    "pages",
+    "publisher",
+    "url",
+)
+
+_DOI_SHAPE_RE = re.compile(r"^10\.\d{4,9}/\S+$")
+# Free text from metadata services: & % # are escaped, as the entry form does
+# (abstracts are cleaned when fetched, see bibtui.bib.abstracts).
+_ESCAPED_FIELDS = frozenset({"title", "journal", "publisher"})
+_BARE_SPECIAL_RE = re.compile(r"(?<!\\)([&%#])")
+
+
+def fillable_doi(entry: BibEntry) -> str:
+    """*entry*'s DOI if it looks like one (``10.xxxx/…``), else ``""``.
+
+    Some libraries hold an ISSN or other junk in the doi field; looking that
+    up would only fail.
+    """
+    doi = normalize_doi(entry.doi or "", lower=False)
+    return doi if _DOI_SHAPE_RE.match(doi) else ""
+
+
+def missing_fields(entry: BibEntry, fields: Iterable[str]) -> list[str]:
+    return [f for f in fields if not entry.get_field(f).strip()]
+
+
+def fill_entry(
+    entry: BibEntry, fetched: BibEntry, fields: Iterable[str]
+) -> dict[str, str]:
+    """Copy *fields* that *entry* lacks from *fetched*; the values copied.
+
+    A field that already has a value is never overwritten.
+    """
+    filled: dict[str, str] = {}
+    for name in missing_fields(entry, fields):
+        value = fetched.get_field(name).strip()
+        if name in _ESCAPED_FIELDS:
+            value = _BARE_SPECIAL_RE.sub(r"\\\1", value)
+        if value:
+            entry.set_field(name, value)
+            filled[name] = value
+    return filled
