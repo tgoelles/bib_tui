@@ -165,6 +165,8 @@ def process_pdf(
                     path,
                     filename,
                     ImportStatus.ALREADY_PRESENT,
+                    # The CLI reports which entry it is; the TUI ignores it.
+                    entry=existing_entry,
                     message=f"Already in library with a PDF linked ({label}).",
                 )
             return ImportRow(

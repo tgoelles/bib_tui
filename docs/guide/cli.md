@@ -2,20 +2,22 @@
 
 Besides the TUI, `bibtui` has commands that work on a `.bib` file straight from
 the shell. They never prompt, so scripts and AI coding agents (Claude Code,
-Codex, Cursor, …) can use them too: ask an agent *"which papers about firn are
-in refs.bib?"* and it can run `bibtui search` to find out.
+Codex, Cursor, …) can use them too. Ask an agent *"which papers about firn are
+in refs.bib?"*, *"add these PDFs to refs.bib"* or *"tag the papers about
+albedo with 'albedo'"*, and it can do it with these commands.
 
 ```bash
 bibtui refs.bib                     # open the TUI, as always
-bibtui list refs.bib                # every entry
 bibtui search refs.bib 'k:firn y:2015-'
 bibtui show refs.bib Smith2020
-bibtui keywords refs.bib            # keywords in use, most used first
+bibtui add refs.bib --doi 10.5194/tc-15-1-2021
+bibtui import-pdf refs.bib ~/Downloads/*.pdf
+bibtui tag refs.bib Smith2020 --add firn
 ```
 
 Run `bibtui COMMAND --help` for every option.
 
-## Commands
+## Reading
 
 | Command | What it prints |
 | ------- | -------------- |
@@ -24,6 +26,73 @@ Run `bibtui COMMAND --help` for every option.
 | `bibtui show FILE KEY...` | All fields of the given entries. `--bibtex` prints the BibTeX source. |
 | `bibtui keywords FILE` | Each keyword with the number of entries using it. |
 | `bibtui open [FILE]` | Opens the TUI; the same as `bibtui [FILE]`. |
+
+## Adding entries
+
+```bash
+bibtui add refs.bib --doi 10.5194/tc-15-1-2021 --keywords firn,snow
+bibtui add refs.bib --arxiv 2101.00001
+bibtui add refs.bib --isbn 978-0-12-369461-4
+bibtui add refs.bib --bibtex citation.bib       # or '-' for standard input
+```
+
+`add` fetches the metadata like [Import by DOI](importing.md) does. A work that
+is already in the library (same DOI, arXiv id or ISBN) is not added twice: the
+command prints the existing cite key and exits with status 4. A cite key that
+is taken gets a letter (`Smith2020a`); `--key` chooses your own.
+
+`--pdf FILE` links a PDF to the new entry. Like the TUI, bibtui **moves** the PDF
+into your PDF directory and names it after the entry.
+
+### PDFs
+
+```bash
+bibtui import-pdf refs.bib ~/Downloads/*.pdf
+```
+
+`import-pdf` works like [importing PDFs](importing.md) in the TUI: it finds
+each PDF's DOI, arXiv id or ISBN, fetches the metadata, and moves the PDF into
+your PDF directory, linked to its new entry. A PDF of a work already in the
+library is linked to that entry if it has no PDF yet. Each PDF gets one status:
+
+| Status | Meaning |
+| ------ | ------- |
+| `added` | A new entry was created and the PDF linked to it. |
+| `linked` | The PDF was linked to an existing entry that had none. |
+| `already_present` | The work is in the library with a PDF already; nothing changed. |
+| `ambiguous` | The PDF names several DOIs (listed as `candidates`). |
+| `no_identifier` | No DOI, arXiv id or ISBN was found. |
+| `lookup_failed` | The identifier was found, but its metadata could not be fetched. |
+| `failed` | The PDF could not be moved, or the cite key could not be resolved. |
+
+PDFs that weren't imported stay where they are, and the exit status is 1. For
+those, find the DOI (an agent can read the PDF) and run
+`bibtui add refs.bib --doi DOI --pdf FILE`.
+
+Both commands use the PDF base directory from the TUI's settings. `--pdf-dir`
+overrides it, but entries then point into that directory, so keep it the same
+as the setting if you also use the TUI.
+
+## Keywords
+
+```bash
+bibtui keywords refs.bib                                 # what's in use
+bibtui tag refs.bib Smith2020 Jones2015 --add firn --remove todo
+bibtui keywords refs.bib --rename remote-sensing="remote sensing"
+bibtui keywords refs.bib --rename greenland=Greenland    # unify the case
+bibtui keywords refs.bib --delete todo,tmp
+```
+
+These ignore case: `tag --add greenland` doesn't add a second "Greenland", and
+`--rename greenland=Greenland` changes every spelling of it. Renaming to a
+keyword an entry already has merges the two. Entries whose keywords don't change
+are left exactly as they were.
+
+## Trying a change first
+
+Every command that changes the file takes `--dry-run`: it prints what would
+happen and writes nothing (and moves no PDFs). If the TUI has the file open, it
+reloads the changes by itself; see [Saving and backups](../getting-started.md#saving-and-backups).
 
 ## JSON output
 
@@ -38,7 +107,7 @@ The fields are `key`, `type`, `title` (as stored, with LaTeX), `title_plain`
 (LaTeX decoded), `author`, `year`, `journal`, `doi`, `url`, `keywords` (a
 list), `abstract`, `rating`, `read_state`, `priority` and `file`. `show --json`
 prints all of them, plus `other` with the remaining BibTeX fields (`pages`,
-`volume`, …).
+`volume`, …). The commands that write print `dry_run` and what changed.
 
 ## Errors and exit codes
 
@@ -48,5 +117,8 @@ errors go to stderr.
 | Exit code | Meaning |
 | --------- | ------- |
 | 0 | Success. A search that finds nothing is a success too. |
-| 2 | Bad usage: a missing file, an unknown option or field, an invalid query. |
-| 3 | `show` was given a cite key that isn't in the file. The entries that were found are still printed. |
+| 1 | `import-pdf` could not import some of the PDFs. |
+| 2 | Bad usage: a missing file, an unknown option or field, an invalid query, no PDF directory. |
+| 3 | Not found: a cite key that isn't in the file (`show` still prints the others; `tag` changes nothing), or a DOI, arXiv id or ISBN nobody knows. |
+| 4 | Already in the library: same DOI, arXiv id or ISBN, or the same cite key and title. |
+| 5 | Network error while fetching metadata. |

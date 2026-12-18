@@ -1,6 +1,7 @@
 """The scriptable subcommands (#92)."""
 
 import json
+from pathlib import Path
 import subprocess
 import sys
 from unittest.mock import patch
@@ -8,7 +9,10 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
+from bibtui.bib import parser
+from bibtui.bib.models import BibEntry
 from bibtui.main import main
+from bibtui.pdf.import_scan import ImportRow, ImportStatus
 
 LIBRARY = """\
 @string{jgr = "J. Geophys. Res."}
@@ -178,13 +182,22 @@ def test_tui_is_the_default(bib, args: list[str], expected) -> None:
     app.return_value.run.assert_called_once()
 
 
-def test_commands_do_not_import_textual(bib) -> None:
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["search", "BIB", "firn", "--json"],
+        ["tag", "BIB", "Lee2010", "--add", "x"],
+        ["keywords", "BIB", "--rename", "firn=Firn"],
+    ],
+)
+def test_commands_do_not_import_textual(bib, args: list[str]) -> None:
     """Agents call these often; loading Textual would slow every call."""
+    args = [bib if a == "BIB" else a for a in args]
     code = (
         "import sys\n"
         "from click.testing import CliRunner\n"
         "from bibtui.main import main\n"
-        f"r = CliRunner().invoke(main, ['search', {bib!r}, 'firn', '--json'])\n"
+        f"r = CliRunner().invoke(main, {args!r})\n"
         "assert r.exit_code == 0, r.output\n"
         "print(any(m == 'textual' or m.startswith('textual.') for m in sys.modules))\n"
     )
@@ -192,3 +205,314 @@ def test_commands_do_not_import_textual(bib) -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert out.stdout.strip() == "False"
+
+
+# ---------------------------------------------------------------------------
+# Commands that write
+# ---------------------------------------------------------------------------
+
+
+def _keys(bib: str) -> list[str]:
+    return [e.key for e in parser.load(bib)]
+
+
+def _entry(bib: str, key: str) -> BibEntry:
+    return next(e for e in parser.load(bib) if e.key == key)
+
+
+def _fetched(key="New2024", doi="10.1000/new", title="A new paper") -> BibEntry:
+    return BibEntry(
+        key=key,
+        entry_type="article",
+        title=title,
+        author="New, Nina",
+        year="2024",
+        doi=doi,
+        raw_fields={"date-added": "2026-12-17 10:00:00 +0100"},
+    )
+
+
+def test_tag_add_and_remove(bib) -> None:
+    result = run(
+        "tag",
+        bib,
+        "Smith2020",
+        "Jones2015",
+        "--add",
+        "ice,greenland",
+        "--remove",
+        "glaciers",
+    )
+    assert result.exit_code == 0, result.output
+    assert _entry(bib, "Smith2020").keywords_list == ["firn", "Greenland", "ice"]
+    assert _entry(bib, "Jones2015").keywords_list == ["Greenland", "ice"]
+    # Lee2010 was not named, so it is untouched.
+    assert _entry(bib, "Lee2010").keywords == ""
+
+
+def test_tag_json(bib) -> None:
+    data = json.loads(
+        run("tag", bib, "Lee2010", "Smith2020", "--add", "firn", "--json").output
+    )
+    assert data == {
+        "dry_run": False,
+        "entries": [
+            {"key": "Lee2010", "keywords": ["firn"], "changed": True},
+            {"key": "Smith2020", "keywords": ["firn", "Greenland"], "changed": False},
+        ],
+    }
+
+
+def test_tag_missing_key_changes_nothing(bib) -> None:
+    before = Path(bib).read_text(encoding="utf-8")
+    result = run("tag", bib, "Lee2010", "Nope", "--add", "x")
+    assert result.exit_code == 3
+    assert Path(bib).read_text(encoding="utf-8") == before
+
+
+def test_tag_dry_run_writes_nothing(bib) -> None:
+    before = Path(bib).read_text(encoding="utf-8")
+    result = run("tag", bib, "Lee2010", "--add", "x", "--dry-run")
+    assert result.exit_code == 0
+    assert "Lee2010\tchanged\tx" in result.stdout
+    assert Path(bib).read_text(encoding="utf-8") == before
+
+
+def test_tag_needs_add_or_remove(bib) -> None:
+    assert run("tag", bib, "Lee2010").exit_code == 2
+
+
+def test_tag_keeps_the_rest_of_the_file(bib) -> None:
+    run("tag", bib, "Lee2010", "--add", "sea ice")
+    text = Path(bib).read_text(encoding="utf-8")
+    assert '@string{jgr = "J. Geophys. Res."}' in text
+    assert "journal = jgr" in text
+    assert "pages = {1--10}" in text
+
+
+def test_keywords_rename(bib) -> None:
+    result = run("keywords", bib, "--rename", "Greenland=greenland ice sheet", "--json")
+    assert result.exit_code == 0, result.output
+    assert sorted(e["key"] for e in json.loads(result.output)["changed"]) == [
+        "Jones2015",
+        "Smith2020",
+    ]
+    assert _entry(bib, "Smith2020").keywords_list == ["firn", "greenland ice sheet"]
+
+
+def test_keywords_delete_and_dry_run(bib) -> None:
+    before = Path(bib).read_text(encoding="utf-8")
+    result = run("keywords", bib, "--delete", "GREENLAND", "--dry-run", "--json")
+    assert len(json.loads(result.output)["changed"]) == 2
+    assert Path(bib).read_text(encoding="utf-8") == before
+    run("keywords", bib, "--delete", "greenland")
+    assert _entry(bib, "Jones2015").keywords_list == ["glaciers"]
+
+
+@pytest.mark.parametrize("spec", ["nope", "=x", "a=", "a=b,c"])
+def test_keywords_bad_rename(bib, spec: str) -> None:
+    assert run("keywords", bib, "--rename", spec).exit_code == 2
+
+
+def test_add_by_doi(bib) -> None:
+    with patch("bibtui.bib.doi.fetch_by_doi", return_value=_fetched()) as fetch:
+        result = run(
+            "add", bib, "--doi", " 10.1000/new ", "--keywords", "firn", "--json"
+        )
+    assert result.exit_code == 0, result.output
+    fetch.assert_called_once_with("10.1000/new")
+    data = json.loads(result.output)
+    assert data["status"] == "added"
+    assert data["entry"]["key"] == "New2024"
+    assert _keys(bib) == ["Smith2020", "Jones2015", "Lee2010", "New2024"]
+    assert _entry(bib, "New2024").keywords_list == ["firn"]
+
+
+def test_add_duplicate_doi_exits_4(bib) -> None:
+    before = Path(bib).read_text(encoding="utf-8")
+    with patch(
+        "bibtui.bib.doi.fetch_by_doi", return_value=_fetched(doi="10.1000/FIRN")
+    ):
+        result = run("add", bib, "--doi", "10.1000/firn", "--json")
+    assert result.exit_code == 4
+    assert json.loads(result.stdout)["key"] == "Smith2020"
+    assert Path(bib).read_text(encoding="utf-8") == before
+
+
+def test_add_taken_key_gets_suffix(bib) -> None:
+    with patch("bibtui.bib.doi.fetch_by_doi", return_value=_fetched(key="Smith2020")):
+        data = json.loads(run("add", bib, "--doi", "10.1000/new", "--json").output)
+    assert data["entry"]["key"] == "Smith2020a"
+    assert data["renamed_from"] == "Smith2020"
+
+
+def test_add_custom_key(bib) -> None:
+    with patch("bibtui.bib.doi.fetch_by_doi", return_value=_fetched()):
+        run("add", bib, "--doi", "10.1000/new", "--key", "Mine")
+    assert "Mine" in _keys(bib)
+
+
+def test_add_dry_run(bib) -> None:
+    before = Path(bib).read_text(encoding="utf-8")
+    with patch("bibtui.bib.doi.fetch_by_doi", return_value=_fetched()):
+        result = run("add", bib, "--doi", "10.1000/new", "--dry-run")
+    assert result.exit_code == 0
+    assert "Added New2024" in result.stdout
+    assert Path(bib).read_text(encoding="utf-8") == before
+
+
+def test_add_unknown_doi_exits_3(bib) -> None:
+    with patch(
+        "bibtui.bib.doi.fetch_by_doi", side_effect=LookupError("DOI not found: x")
+    ):
+        result = run("add", bib, "--doi", "x")
+    assert result.exit_code == 3
+    assert "DOI not found" in result.stderr
+
+
+def test_add_network_error_exits_5(bib) -> None:
+    import httpx
+
+    with patch(
+        "bibtui.bib.doi.fetch_by_doi", side_effect=httpx.ConnectError("offline")
+    ):
+        result = run("add", bib, "--doi", "10.1000/new")
+    assert result.exit_code == 5
+
+
+def test_add_needs_exactly_one_source(bib) -> None:
+    assert run("add", bib).exit_code == 2
+    assert run("add", bib, "--doi", "a", "--isbn", "b").exit_code == 2
+
+
+def test_add_bibtex_from_stdin(bib) -> None:
+    text = "@book{Brown1999, title={Ice}, author={Brown, B}, year={1999}}"
+    result = CliRunner().invoke(main, ["add", bib, "--bibtex", "-"], input=text)
+    assert result.exit_code == 0, result.output
+    entry = _entry(bib, "Brown1999")
+    assert entry.title == "Ice"
+    assert entry.raw_fields.get("date-added")
+
+
+def test_add_with_pdf_moves_and_links_it(bib, tmp_path) -> None:
+    pdf = tmp_path / "download.pdf"
+    pdf.write_bytes(b"%PDF-1.4 new")
+    pdf_dir = tmp_path / "pdfs"
+    with patch("bibtui.bib.doi.fetch_by_doi", return_value=_fetched()):
+        result = run(
+            "add",
+            bib,
+            "--doi",
+            "10.1000/new",
+            "--pdf",
+            str(pdf),
+            "--pdf-dir",
+            str(pdf_dir),
+        )
+    assert result.exit_code == 0, result.output
+    assert not pdf.exists()
+    [moved] = pdf_dir.iterdir()
+    assert moved.name.startswith("New2024")
+    assert moved.name in _entry(bib, "New2024").file
+
+
+def test_add_pdf_without_pdf_dir_is_usage_error(bib, tmp_path) -> None:
+    pdf = tmp_path / "download.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    with patch("bibtui.bib.doi.fetch_by_doi", return_value=_fetched()) as fetch:
+        result = run("add", bib, "--doi", "10.1000/new", "--pdf", str(pdf))
+    assert result.exit_code == 2
+    fetch.assert_not_called()
+    assert pdf.exists()
+
+
+def _pdf(tmp_path, name: str) -> str:
+    path = tmp_path / name
+    path.write_bytes(b"%PDF-1.4 " + name.encode())
+    return str(path)
+
+
+def test_import_pdf(bib, tmp_path) -> None:
+    new = _pdf(tmp_path, "new.pdf")
+    dup = _pdf(tmp_path, "dup.pdf")
+    vague = _pdf(tmp_path, "vague.pdf")
+    smith = parser.load(bib)[0]
+
+    def fake_process(path, existing, seen):
+        name = Path(path).name
+        if name == "new.pdf":
+            return ImportRow(path, name, ImportStatus.MATCHED, entry=_fetched())
+        if name == "dup.pdf":
+            assert existing["10.1000/firn"].key == "Smith2020"
+            return ImportRow(
+                path, name, ImportStatus.LINK_EXISTING, entry=existing["10.1000/firn"]
+            )
+        return ImportRow(
+            path,
+            name,
+            ImportStatus.AMBIGUOUS,
+            message="Several DOIs.",
+            candidates=["10.1/a", "10.1/b"],
+        )
+
+    pdf_dir = tmp_path / "pdfs"
+    with (
+        patch("bibtui.pdf.import_scan.process_pdf", side_effect=fake_process),
+        patch("bibtui.cli._LOOKUP_PAUSE_SECONDS", 0),
+    ):
+        result = run(
+            "import-pdf", bib, new, dup, vague, "--pdf-dir", str(pdf_dir), "--json"
+        )
+    assert smith.key == "Smith2020"
+    assert result.exit_code == 1  # the ambiguous PDF wasn't imported
+    results = json.loads(result.stdout)["results"]
+    assert [(r["status"], r["key"]) for r in results] == [
+        ("added", "New2024"),
+        ("linked", "Smith2020"),
+        ("ambiguous", ""),
+    ]
+    assert results[2]["candidates"] == ["10.1/a", "10.1/b"]
+    assert _keys(bib) == ["Smith2020", "Jones2015", "Lee2010", "New2024"]
+    assert _entry(bib, "Smith2020").file
+    assert _entry(bib, "New2024").file
+    assert not Path(new).exists() and not Path(dup).exists()
+    assert Path(vague).exists()
+
+
+def test_import_pdf_dry_run_moves_nothing(bib, tmp_path) -> None:
+    new = _pdf(tmp_path, "new.pdf")
+    before = Path(bib).read_text(encoding="utf-8")
+    row = ImportRow(new, "new.pdf", ImportStatus.MATCHED, entry=_fetched())
+    with patch("bibtui.pdf.import_scan.process_pdf", return_value=row):
+        result = run(
+            "import-pdf", bib, new, "--dry-run", "--pdf-dir", str(tmp_path / "p")
+        )
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("added\tnew.pdf\tNew2024")
+    assert Path(new).exists()
+    assert not (tmp_path / "p").exists()
+    assert Path(bib).read_text(encoding="utf-8") == before
+
+
+def test_import_pdf_already_present_is_success(bib, tmp_path) -> None:
+    pdf = _pdf(tmp_path, "again.pdf")
+    smith = parser.load(bib)[0]
+    row = ImportRow(
+        pdf,
+        "again.pdf",
+        ImportStatus.ALREADY_PRESENT,
+        entry=smith,
+        message="Already in library.",
+    )
+    with patch("bibtui.pdf.import_scan.process_pdf", return_value=row):
+        result = run("import-pdf", bib, pdf, "--pdf-dir", str(tmp_path / "p"))
+    assert result.exit_code == 0
+    assert "already_present\tagain.pdf\tSmith2020" in result.stdout
+
+
+def test_import_pdf_without_pdf_dir_is_usage_error(bib, tmp_path) -> None:
+    pdf = _pdf(tmp_path, "x.pdf")
+    with patch("bibtui.pdf.import_scan.process_pdf") as process:
+        result = run("import-pdf", bib, pdf)
+    assert result.exit_code == 2
+    process.assert_not_called()
