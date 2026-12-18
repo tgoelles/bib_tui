@@ -31,6 +31,8 @@ glacier*         # glacier, glaciers, glacierized
 *berg            # words ending in "berg": iceberg
 "sea ice"        # the phrase, also written "sea-ice"
 t:"ice sheet*"   # "ice sheet", "ice sheets" in the title
+ab:*             # entries that have an abstract
+NOT ab:*         # entries without one
 ```
 
 There is no automatic plural handling: `glacier` doesn't find "glaciers", so

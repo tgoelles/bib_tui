@@ -39,6 +39,7 @@ cite key. `ice*` matches word starts, and `"sea ice"` matches a phrase.
 Prefixes pick one field: `t:` title, `a:` author, `j:` journal, `ab:`
 abstract, `k:` keywords, `y:` year (`y:2015-`, `y:2010-2020`), `c:` cite key,
 `r:` read state (`r:to-read`, `r:skimmed`, `r:read`; unread is `NOT r:read`),
+`ab:*` has an abstract (`NOT ab:*` has none; works for any text field),
 `pr:` priority (`pr:high`, `pr:medium`, `pr:low`), `rt:` rating (`rt:>=4`,
 `rt:0` unrated). `AND` (implied), `OR`, `NOT` and parentheses combine terms:
 `a:(smith OR jones) NOT r:read`. Any other `word:` prefix is an error (exit 2).
@@ -61,16 +62,17 @@ below), then search again.
 
 ```bash
 bibtui fill refs.bib Smith2020 Jones2015 --fields abstract --dry-run --json
-bibtui fill refs.bib --query 'k:albedo' --fields abstract,year,pages --json
+bibtui fill refs.bib --query 'k:albedo NOT ab:*' --fields abstract --json
 bibtui set refs.bib Smith2020 year=2021 doi=10.5194/tc-15-1-2021 --json
 printf '%s' "$ABSTRACT" | bibtui set refs.bib Smith2020 --stdin abstract --json
 ```
 
 `fill` fetches fields an entry lacks from its DOI and never overwrites a
 value. Fields: abstract, title, author, year, journal, volume, number, pages,
-publisher, url, or `all`. Without keys it covers the whole library (or
-`--query`) and looks up one DOI after another, so prefer keys or a query on a
-big library. Statuses: `filled`, `nothing_found`, `complete`, `no_doi`,
+publisher, url, or `all`. Give keys, `--query` or `--all`; it looks up only
+entries that lack a field, one DOI after another (about a second each), so
+on a big library use a query rather than `--all`. `field:*` alone means the
+field isn't empty: `NOT ab:*` finds entries without an abstract. Statuses: `filled`, `nothing_found`, `complete`, `no_doi`,
 `not_found` (unknown DOI), `failed` (network); exit 1 for the last two.
 
 - `no_doi` or `not_found`: the doi field may be missing or wrong (an ISSN, a
