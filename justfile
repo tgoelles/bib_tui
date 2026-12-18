@@ -36,6 +36,26 @@ run:
 run_nofile:
   uv run bibtui
 
+# run a CLI command on a scratch copy of MyCollection.bib, e.g. just cli search 'k:snow' --json
+[positional-arguments]
+cli command *args:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  mkdir -p .cli-sandbox
+  [ -f .cli-sandbox/MyCollection.bib ] || cp tests/bib_examples/MyCollection.bib .cli-sandbox/
+  shift
+  uv run bibtui "{{command}}" .cli-sandbox/MyCollection.bib "$@"
+
+# reset the scratch copy used by `just cli` to MyCollection.bib
+cli-reset:
+  rm -rf .cli-sandbox
+
+# open the `just cli` scratch copy in the TUI (watch CLI changes reload live)
+run_cli_sandbox:
+  mkdir -p .cli-sandbox
+  [ -f .cli-sandbox/MyCollection.bib ] || cp tests/bib_examples/MyCollection.bib .cli-sandbox/
+  uv run bibtui .cli-sandbox/MyCollection.bib
+
 # run with live reload during development (Textual dev mode)
 dev:
   uv run textual run --dev src/bibtui/main.py -- tests/bib_examples/MyCollection.bib
