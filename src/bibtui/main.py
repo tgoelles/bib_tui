@@ -1,34 +1,61 @@
 import click
 
 from bibtui import __version__
+from bibtui.cli import COMMANDS
 
 
-@click.command()
+class _DefaultToOpen(click.Group):
+    """A group where anything that isn't a subcommand opens the TUI.
+
+    ``bibtui refs.bib`` and plain ``bibtui`` keep working as they always did;
+    ``bibtui search refs.bib …`` runs a subcommand.
+    """
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        if not args or (args[0] not in self.commands and not args[0].startswith("-")):
+            args = ["open", *args]
+        return super().parse_args(ctx, args)
+
+
+@click.group(cls=_DefaultToOpen)
 @click.version_option(__version__, prog_name="bibtui")
+def main() -> None:
+    """Browse and manage BibTeX bibliography files.
+
+    Run without a command to open the TUI, or use a command to work with a
+    .bib file from the shell, a script or an AI agent.
+
+    \b
+    Examples:
+      bibtui                                open the TUI with a file picker
+      bibtui references.bib                 open the TUI on a file
+      bibtui search references.bib 'k:firn' --json
+      bibtui show references.bib Smith2020
+
+    \b
+    Docs & source: https://github.com/tgoelles/bib_tui
+    """
+
+
+@main.command("open")
 @click.argument(
     "bib_file",
     type=click.Path(exists=True, readable=True, dir_okay=False),
     required=False,
     default=None,
 )
-def main(bib_file: str | None) -> None:
-    """Browse and manage BibTeX bibliography files.
+def open_cmd(bib_file: str | None) -> None:
+    """Open BIB_FILE in the TUI (the default when no command is given).
 
-    BIB_FILE is the path to a .bib file to open.
-    If omitted, an interactive file picker is shown on startup.
-
-    \b
-    Examples:
-      bibtui
-      bibtui references.bib
-      bibtui ~/papers/MyCollection.bib
-
-    \b
-    Docs & source: https://github.com/tgoelles/bib_tui
+    If BIB_FILE is omitted, an interactive file picker is shown on startup.
     """
     from bibtui.app import BibTuiApp
 
     BibTuiApp(bib_file).run()
+
+
+for _command in COMMANDS:
+    main.add_command(_command)
 
 
 if __name__ == "__main__":
