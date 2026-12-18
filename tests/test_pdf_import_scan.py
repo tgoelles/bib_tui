@@ -309,4 +309,4 @@ def test_already_present_when_matched_entry_already_has_a_pdf(tmp_path) -> None:
 
     mock_fetch.assert_not_called()
     assert row.status == ImportStatus.ALREADY_PRESENT
-    assert row.entry is None
+    assert row.entry is existing  # so the CLI can say which entry it is

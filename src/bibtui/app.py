@@ -5,7 +5,6 @@ import shutil
 import subprocess
 import webbrowser
 from pathlib import Path
-from string import ascii_lowercase
 from typing import cast
 from urllib.parse import quote_plus, urlparse
 
@@ -24,13 +23,13 @@ from bibtui.bib.citekeys import (
     is_canonical_author_year_key,
     make_unique_key,
 )
-from bibtui.bib.latex import decode_latex
+from bibtui.bib.keywords import delete_keywords, keyword_counts
+from bibtui.bib.library import prepare_import, resolve_import_key
 from bibtui.bib.models import BibEntry
 from bibtui.pdf.fetcher import pdf_filename
 from bibtui.pdf.paths import find_pdf_for_entry, format_jabref_path, parse_jabref_path
 from bibtui.utils import update_check
 from bibtui.utils.clipboard import copy_to_os_clipboard
-from bibtui.utils.dates import extract_date_added, now_date_added_value
 from bibtui.utils.doi import normalize_doi
 from bibtui.utils.config import (
     Config,
@@ -767,37 +766,8 @@ class BibTuiApp(App):
             return
         self._finalize_imported_entry(result)
 
-    @staticmethod
-    def _normalized_title(title: str) -> str:
-        return " ".join(decode_latex(title or "").casefold().split())
-
     def _resolve_import_key(self, incoming: BibEntry) -> tuple[str | None, str | None]:
-        base_key = (incoming.key or "").strip()
-        if not base_key:
-            return None, "Imported entry has no BibTeX key."
-
-        key_collisions = [entry for entry in self._entries if entry.key == base_key]
-        if not key_collisions:
-            return base_key, None
-
-        incoming_title = self._normalized_title(incoming.title)
-        for existing in key_collisions:
-            if self._normalized_title(existing.title) == incoming_title:
-                return (
-                    None,
-                    f"BibTeX key '{base_key}' already exists for the same title.",
-                )
-
-        used_keys = {entry.key for entry in self._entries}
-        for suffix in ascii_lowercase:
-            candidate = f"{base_key}{suffix}"
-            if candidate not in used_keys:
-                return candidate, None
-
-        return (
-            None,
-            (f"BibTeX key '{base_key}' already exists and all suffixes a-z are used."),
-        )
+        return resolve_import_key(incoming, self._entries)
 
     def _append_imported_entry(self, entry: BibEntry) -> str | None:
         """Resolve a unique key, stamp date-added, and append *entry*.
@@ -807,15 +777,9 @@ class BibTuiApp(App):
         refresh the table, notify, or trigger auto-fetch — callers handle
         that once, either for a single entry or for a whole batch.
         """
-        resolved_key, error = self._resolve_import_key(entry)
+        error = prepare_import(entry, self._entries)
         if error:
             return error
-
-        entry.key = resolved_key or entry.key
-        # Stamp every newly added entry with a date-added timestamp if it has
-        # none yet (DOI imports already carry one; new/paste entries do not).
-        if not extract_date_added(entry.raw_fields):
-            entry.raw_fields["date-added"] = now_date_added_value()
         self._entries.append(entry)
         self._dirty = True
         return None
@@ -1666,13 +1630,8 @@ class BibTuiApp(App):
 
     def _all_keywords(self) -> tuple[list[str], dict[str, int]]:
         """All unique keywords across the bib file, sorted by frequency descending."""
-        from collections import Counter
-
-        counter: Counter[str] = Counter()
-        for e in self._entries:
-            for kw in e.keywords_list:
-                counter[kw] += 1
-        return [kw for kw, _ in counter.most_common()], dict(counter)
+        counts = keyword_counts(self._entries)
+        return [kw for kw, _ in counts], dict(counts)
 
     def _on_keywords_done(self, result: tuple[str, set[str]] | None) -> None:
         if result is None:
@@ -1683,13 +1642,8 @@ class BibTuiApp(App):
             return
         entry.keywords = keywords_str
         if delete_everywhere:
-            for e in self._entries:
-                if e is entry or delete_everywhere.isdisjoint(e.keywords_list):
-                    # Leave entries without a deleted keyword alone, so their
-                    # keyword formatting (e.g. "a,b") isn't rewritten on save.
-                    continue
-                kept = [k for k in e.keywords_list if k not in delete_everywhere]
-                e.keywords = ", ".join(kept)
+            others = (e for e in self._entries if e is not entry)
+            delete_keywords(others, delete_everywhere, ignore_case=False)
         self._dirty = True
         self.query_one(EntryList).refresh_entries(self._entries)
         self.query_one(EntryDetail).show_entry(entry)

@@ -2,8 +2,16 @@
 
 Every command reads the .bib file with the same parser the TUI uses and never
 prompts. ``--json`` prints machine-readable output on stdout; warnings and
-errors go to stderr. Exit codes: 0 success (an empty search is a success),
-2 bad usage or query, 3 a requested cite key does not exist.
+errors go to stderr. Commands that change the file take ``--dry-run``.
+
+Exit codes:
+
+0  success (an empty search is a success too)
+1  some PDFs of ``import-pdf`` could not be imported, or a PDF not linked
+2  bad usage: missing file, unknown option or field, invalid query
+3  not found: a cite key not in the file, or a DOI/arXiv id/ISBN nobody knows
+4  already in the library (same DOI, arXiv id or ISBN, or same key and title)
+5  network error while fetching metadata
 
 Nothing here imports Textual, so a command starts in a fraction of the time
 the TUI needs.
@@ -11,16 +19,31 @@ the TUI needs.
 
 import json
 import sys
-from collections import Counter
+import time
 from collections.abc import Iterable
+from pathlib import Path
+from typing import NoReturn
 
 import click
 
 from bibtui.bib import parser
+from bibtui.bib.keywords import (
+    delete_keywords,
+    keyword_counts,
+    rename_keyword,
+    split_keywords,
+    tag_entry,
+)
 from bibtui.bib.models import BibEntry
 
+EXIT_FAILED = 1
 EXIT_USAGE = 2
 EXIT_NOT_FOUND = 3
+EXIT_DUPLICATE = 4
+EXIT_NETWORK = 5
+
+# Pause between metadata lookups of one import-pdf run, as in the TUI.
+_LOOKUP_PAUSE_SECONDS = 0.2
 
 # Fields of the JSON output, in order. ``title_plain`` is the title with LaTeX
 # decoded; ``title`` is the value as stored in the .bib file.
@@ -58,6 +81,14 @@ BIB_FILE = click.argument(
     "bib_file", type=click.Path(exists=True, readable=True, dir_okay=False)
 )
 JSON_OPTION = click.option("--json", "as_json", is_flag=True, help="Print JSON.")
+DRY_RUN_OPTION = click.option(
+    "--dry-run", is_flag=True, help="Show what would change without writing."
+)
+PDF_DIR_OPTION = click.option(
+    "--pdf-dir",
+    type=click.Path(file_okay=False),
+    help="Directory for PDFs (default: the PDF base directory from the settings).",
+)
 
 
 def entry_to_dict(entry: BibEntry, fields: Iterable[str] = JSON_FIELDS) -> dict:
@@ -220,20 +251,434 @@ def show_cmd(bib_file: str, keys: tuple[str, ...], as_json: bool, bibtex: bool) 
 @click.command("keywords")
 @BIB_FILE
 @JSON_OPTION
-def keywords_cmd(bib_file: str, as_json: bool) -> None:
-    """List the keywords used in BIB_FILE, most used first, with their counts.
+@click.option(
+    "--rename",
+    "renames",
+    multiple=True,
+    metavar="OLD=NEW",
+    help="Rename keyword OLD to NEW in every entry (any case of OLD). Repeatable.",
+)
+@click.option(
+    "--delete",
+    "delete",
+    metavar="KW,...",
+    help="Remove these keywords from every entry (any case).",
+)
+@DRY_RUN_OPTION
+def keywords_cmd(
+    bib_file: str,
+    as_json: bool,
+    renames: tuple[str, ...],
+    delete: str | None,
+    dry_run: bool,
+) -> None:
+    """List the keywords used in BIB_FILE, or rename or delete them everywhere.
 
-    Before tagging entries, reuse these rather than inventing near-duplicates.
+    Without options, lists each keyword with the number of entries using it,
+    most used first. Before tagging entries, reuse these rather than
+    inventing near-duplicates.
+
+    \b
+    Examples:
+      bibtui keywords refs.bib --json
+      bibtui keywords refs.bib --rename remote-sensing="remote sensing"
+      bibtui keywords refs.bib --rename greenland=Greenland   # unify case
+      bibtui keywords refs.bib --delete todo,tmp --dry-run
     """
-    counts: Counter[str] = Counter()
-    for e in _load(bib_file):
-        counts.update(e.keywords_list)
-    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+    pairs = []
+    for spec in renames:
+        old, sep, new = spec.partition("=")
+        if not sep or not old.strip() or not new.strip() or "," in new:
+            raise click.BadParameter(
+                f"expected OLD=NEW with one keyword each, got {spec!r}",
+                param_hint="--rename",
+            )
+        pairs.append((old.strip(), new.strip()))
+    deleted = split_keywords(delete or "")
+    entries = _load(bib_file)
+
+    if not pairs and not deleted:
+        if dry_run:
+            raise click.UsageError("--dry-run needs --rename or --delete")
+        ranked = keyword_counts(entries)
+        if as_json:
+            _print_json([{"keyword": k, "count": n} for k, n in ranked])
+        else:
+            for k, n in ranked:
+                click.echo(f"{n}\t{k}")
+        return
+
+    changed: dict[str, BibEntry] = {}
+    for old, new in pairs:
+        changed.update((e.key, e) for e in rename_keyword(entries, old, new))
+    if deleted:
+        changed.update((e.key, e) for e in delete_keywords(entries, deleted))
+    _write(entries, bib_file, dry_run, bool(changed))
+    _report_changed(list(changed.values()), dry_run, as_json)
+
+
+@click.command("tag")
+@BIB_FILE
+@click.argument("keys", nargs=-1, required=True)
+@click.option("--add", "add", metavar="KW,...", help="Keywords to add.")
+@click.option("--remove", "remove", metavar="KW,...", help="Keywords to remove.")
+@DRY_RUN_OPTION
+@JSON_OPTION
+def tag_cmd(
+    bib_file: str,
+    keys: tuple[str, ...],
+    add: str | None,
+    remove: str | None,
+    dry_run: bool,
+    as_json: bool,
+) -> None:
+    """Add or remove keywords on the entries KEYS of BIB_FILE.
+
+    Matching ignores case: a keyword the entry already has in another case
+    isn't added again, and --remove ice also removes "Ice". Run
+    `bibtui keywords FILE` first to reuse existing keywords. If any key is
+    missing, nothing is changed and the exit status is 3.
+
+    \b
+    Example:
+      bibtui tag refs.bib Smith2020 Jones2015 --add firn,Greenland --remove todo
+    """
+    to_add, to_remove = split_keywords(add or ""), split_keywords(remove or "")
+    if not to_add and not to_remove:
+        raise click.UsageError("give --add and/or --remove")
+    entries = _load(bib_file)
+    by_key = {e.key: e for e in entries}
+    missing = [k for k in keys if k not in by_key]
+    if missing:
+        _fail(EXIT_NOT_FOUND, f"no entry with key {', '.join(missing)}")
+    targets = [by_key[k] for k in dict.fromkeys(keys)]
+    changed = {e.key for e in targets if tag_entry(e, to_add, to_remove)}
+    _write(entries, bib_file, dry_run, bool(changed))
     if as_json:
-        _print_json([{"keyword": k, "count": n} for k, n in ranked])
+        _print_json(
+            {
+                "dry_run": dry_run,
+                "entries": [
+                    {
+                        "key": e.key,
+                        "keywords": e.keywords_list,
+                        "changed": e.key in changed,
+                    }
+                    for e in targets
+                ],
+            }
+        )
     else:
-        for k, n in ranked:
-            click.echo(f"{n}\t{k}")
+        for e in targets:
+            mark = "changed" if e.key in changed else "unchanged"
+            click.echo(f"{e.key}\t{mark}\t{', '.join(e.keywords_list)}")
+        _dry_run_note(dry_run)
 
 
-COMMANDS = (list_cmd, search_cmd, show_cmd, keywords_cmd)
+@click.command("add")
+@BIB_FILE
+@click.option("--doi", help="Fetch the entry by DOI (CrossRef, DataCite, …).")
+@click.option("--arxiv", help="Fetch the entry by arXiv id, e.g. 2101.00001.")
+@click.option("--isbn", help="Fetch a book by ISBN (Open Library).")
+@click.option(
+    "--bibtex",
+    type=click.File("r", encoding="utf-8"),
+    help="Add the BibTeX entry in this file; '-' reads standard input.",
+)
+@click.option("--key", help="Cite key to use instead of the generated one.")
+@click.option("--keywords", metavar="KW,...", help="Keywords for the new entry.")
+@click.option(
+    "--pdf",
+    type=click.Path(exists=True, dir_okay=False),
+    help="A PDF of the work; it is moved into the PDF directory and linked.",
+)
+@PDF_DIR_OPTION
+@DRY_RUN_OPTION
+@JSON_OPTION
+def add_cmd(
+    bib_file: str,
+    doi: str | None,
+    arxiv: str | None,
+    isbn: str | None,
+    bibtex,
+    key: str | None,
+    keywords: str | None,
+    pdf: str | None,
+    pdf_dir: str | None,
+    dry_run: bool,
+    as_json: bool,
+) -> None:
+    """Add one entry to BIB_FILE, fetched by identifier or given as BibTeX.
+
+    Give exactly one of --doi, --arxiv, --isbn or --bibtex. An entry already
+    in the library (same DOI, arXiv id or ISBN) is not added again: the exit
+    status is 4 and the existing key is printed. A taken cite key gets a
+    suffix (Smith2020a).
+
+    \b
+    Examples:
+      bibtui add refs.bib --doi 10.5194/tc-15-1-2021 --keywords firn
+      bibtui add refs.bib --arxiv 2101.00001 --pdf ~/Downloads/paper.pdf
+      pbpaste | bibtui add refs.bib --bibtex -
+    """
+    sources = {"doi": doi, "arxiv": arxiv, "isbn": isbn, "bibtex": bibtex}
+    given = [name for name, value in sources.items() if value]
+    if len(given) != 1:
+        raise click.UsageError("give exactly one of --doi, --arxiv, --isbn, --bibtex")
+    base_dir = _pdf_dir(pdf_dir, required=bool(pdf) and not dry_run)
+
+    entry = _fetch_entry(given[0], sources[given[0]])
+    if key:
+        entry.key = key.strip()
+    entries = _load(bib_file)
+    existing = _find_existing(entry, entries)
+    if existing is not None:
+        _report_duplicate(existing, as_json)
+        sys.exit(EXIT_DUPLICATE)
+
+    from bibtui.bib.library import prepare_import
+
+    proposed_key = entry.key
+    error = prepare_import(entry, entries)
+    if error:
+        _fail(EXIT_DUPLICATE, error)
+    tag_entry(entry, split_keywords(keywords or ""))
+    if pdf:
+        _link_pdf(Path(pdf), entry, base_dir, dry_run)
+    entries.append(entry)
+    _write(entries, bib_file, dry_run, True)
+
+    if as_json:
+        out = {"dry_run": dry_run, "status": "added", "entry": entry_to_dict(entry)}
+        if entry.key != proposed_key:
+            out["renamed_from"] = proposed_key
+        _print_json(out)
+    else:
+        renamed = (
+            f" (key {proposed_key} was taken)" if entry.key != proposed_key else ""
+        )
+        click.echo(f"Added {entry.key}{renamed}: {entry.title_plain}")
+        if entry.file:
+            click.echo(f"PDF: {entry.file}")
+        _dry_run_note(dry_run)
+
+
+@click.command("import-pdf")
+@BIB_FILE
+@click.argument(
+    "pdfs", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False)
+)
+@PDF_DIR_OPTION
+@DRY_RUN_OPTION
+@JSON_OPTION
+def import_pdf_cmd(
+    bib_file: str,
+    pdfs: tuple[str, ...],
+    pdf_dir: str | None,
+    dry_run: bool,
+    as_json: bool,
+) -> None:
+    """Add PDFs to BIB_FILE: find each one's DOI, arXiv id or ISBN, fetch its
+    metadata, and move the PDF into the PDF directory, linked to its entry.
+
+    A PDF of a work already in the library is linked to that entry if it has
+    no PDF yet, and otherwise reported as already present. PDFs with no
+    identifier or several DOIs are reported and left where they are; for
+    those, find the DOI and use `bibtui add --doi DOI --pdf FILE`.
+
+    Exit status 1 if any PDF could not be imported.
+
+    \b
+    Example:
+      bibtui import-pdf refs.bib ~/Downloads/*.pdf --json
+    """
+    from bibtui.bib.library import prepare_import
+    from bibtui.pdf.import_scan import ImportStatus, entry_identity_keys, process_pdf
+
+    base_dir = _pdf_dir(pdf_dir, required=not dry_run)
+    entries = _load(bib_file)
+    existing: dict[str, BibEntry] = {}
+    for e in entries:
+        for identity in entry_identity_keys(e):
+            existing.setdefault(identity, e)
+    seen: set[str] = set()
+    results = []
+    changed = False
+
+    for index, path in enumerate(pdfs):
+        row = process_pdf(path, existing, seen)
+        result = {
+            "pdf": path,
+            "status": str(row.status),
+            "key": "",
+            "message": row.message,
+        }
+        if row.candidates:
+            result["candidates"] = row.candidates
+        entry = row.entry
+        if row.status in (ImportStatus.MATCHED, ImportStatus.LINK_EXISTING) and entry:
+            if row.status == ImportStatus.MATCHED:
+                error = prepare_import(entry, entries)
+                if error:
+                    result.update(status="failed", message=error)
+                    results.append(result)
+                    continue
+            try:
+                _link_pdf(Path(path), entry, base_dir, dry_run)
+            except click.ClickException as e:
+                result.update(status="failed", message=e.message)
+                results.append(result)
+                continue
+            if row.status == ImportStatus.MATCHED:
+                entries.append(entry)
+                result["status"] = "added"
+            else:
+                result["status"] = "linked"
+            seen.update(entry_identity_keys(entry))
+            result["key"] = entry.key
+            result["file"] = entry.file
+            changed = True
+        elif entry is not None:
+            result["key"] = entry.key
+        results.append(result)
+        looked_up = row.status in (ImportStatus.MATCHED, ImportStatus.LOOKUP_FAILED)
+        if looked_up and index < len(pdfs) - 1:
+            time.sleep(_LOOKUP_PAUSE_SECONDS)
+
+    _write(entries, bib_file, dry_run, changed)
+    if as_json:
+        _print_json({"dry_run": dry_run, "results": results})
+    else:
+        for r in results:
+            detail = r["key"] or r["message"]
+            if r.get("candidates"):
+                detail += " " + ", ".join(r["candidates"])
+            click.echo(f"{r['status']}\t{Path(r['pdf']).name}\t{detail}")
+        _dry_run_note(dry_run)
+    ok = {"added", "linked", str(ImportStatus.ALREADY_PRESENT)}
+    if any(r["status"] not in ok for r in results):
+        sys.exit(EXIT_FAILED)
+
+
+# ── helpers for the commands that write ────────────────────────────────────
+
+
+def _fail(code: int, message: str) -> NoReturn:
+    click.echo(f"error: {message}", err=True)
+    sys.exit(code)
+
+
+def _dry_run_note(dry_run: bool) -> None:
+    if dry_run:
+        click.echo("(dry run: nothing was written)", err=True)
+
+
+def _write(
+    entries: list[BibEntry], bib_file: str, dry_run: bool, changed: bool
+) -> None:
+    if changed and not dry_run:
+        parser.save(entries, bib_file)
+
+
+def _report_changed(changed: list[BibEntry], dry_run: bool, as_json: bool) -> None:
+    if as_json:
+        _print_json(
+            {
+                "dry_run": dry_run,
+                "changed": [
+                    {"key": e.key, "keywords": e.keywords_list} for e in changed
+                ],
+            }
+        )
+        return
+    for e in changed:
+        click.echo(f"{e.key}\t{', '.join(e.keywords_list)}")
+    noun = "entry" if len(changed) == 1 else "entries"
+    click.echo(f"{len(changed)} {noun} changed.", err=True)
+    _dry_run_note(dry_run)
+
+
+def _pdf_dir(option: str | None, *, required: bool) -> str:
+    """The PDF directory: --pdf-dir, else ``pdf_base_dir`` from the config."""
+    if option:
+        return option
+    from bibtui.utils.config import load_config
+
+    base_dir = load_config().pdf_base_dir
+    if required and not base_dir:
+        raise click.UsageError(
+            "no PDF directory: pass --pdf-dir, or set the PDF base directory "
+            "in the TUI's settings"
+        )
+    return base_dir
+
+
+def _link_pdf(src: Path, entry: BibEntry, base_dir: str, dry_run: bool) -> None:
+    """Move *src* into *base_dir* and link it to *entry* (only report on dry run)."""
+    from bibtui.pdf.fetcher import FetchError, add_pdf, pdf_filename
+    from bibtui.pdf.paths import format_jabref_path
+
+    if dry_run:
+        target = Path(base_dir) / pdf_filename(entry) if base_dir else src
+        entry.file = format_jabref_path(str(target), base_dir)
+        return
+    try:
+        dest = add_pdf(src, entry, base_dir)
+    except FetchError as e:
+        raise click.ClickException(str(e)) from None
+    entry.file = format_jabref_path(str(dest), base_dir)
+
+
+def _fetch_entry(source: str, value) -> BibEntry:
+    """The entry for ``--doi``, ``--arxiv``, ``--isbn`` or ``--bibtex``."""
+    if source == "bibtex":
+        try:
+            return parser.bibtex_str_to_entry(value.read())
+        except ValueError as e:
+            _fail(EXIT_USAGE, str(e))
+
+    import httpx
+
+    from bibtui.bib.arxiv import fetch_by_arxiv_id
+    from bibtui.bib.doi import fetch_by_doi
+    from bibtui.bib.isbn import fetch_by_isbn
+
+    fetch = {"doi": fetch_by_doi, "arxiv": fetch_by_arxiv_id, "isbn": fetch_by_isbn}
+    try:
+        return fetch[source](value.strip())
+    except LookupError as e:
+        _fail(EXIT_NOT_FOUND, str(e))
+    except ValueError as e:  # an invalid ISBN
+        _fail(EXIT_USAGE, str(e))
+    except httpx.HTTPError as e:
+        _fail(EXIT_NETWORK, f"could not fetch metadata: {e}")
+
+
+def _find_existing(entry: BibEntry, entries: list[BibEntry]) -> BibEntry | None:
+    """The entry of *entries* for the same work (same DOI, arXiv id or ISBN)."""
+    from bibtui.pdf.import_scan import entry_identity_keys
+
+    wanted = set(entry_identity_keys(entry))
+    if not wanted:
+        return None
+    return next(
+        (e for e in entries if wanted.intersection(entry_identity_keys(e))), None
+    )
+
+
+def _report_duplicate(existing: BibEntry, as_json: bool) -> None:
+    message = f"already in the library as {existing.key}"
+    if as_json:
+        _print_json({"status": "duplicate", "key": existing.key, "message": message})
+    click.echo(f"error: {message}", err=True)
+
+
+COMMANDS = (
+    list_cmd,
+    search_cmd,
+    show_cmd,
+    keywords_cmd,
+    tag_cmd,
+    add_cmd,
+    import_pdf_cmd,
+)
