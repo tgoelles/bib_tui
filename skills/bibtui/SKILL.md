@@ -1,0 +1,113 @@
+---
+name: bibtui
+description: Search, add to and tag a BibTeX (.bib) library with the bibtui command line. Use when the user asks which papers about a topic are in a .bib file, wants to add references by DOI, arXiv id, ISBN or BibTeX, wants to add or import PDFs into their bibliography, or wants to tag, rename, merge or clean up keywords in a .bib file. Prefer this over editing the .bib file by hand.
+---
+
+# bibtui
+
+`bibtui` manages a BibTeX library. Its commands read and write the `.bib` file
+safely: untouched entries stay byte-for-byte the same, cite keys are made
+unique, and works already in the library are not added twice. Don't edit the
+`.bib` file by hand when a command does the job.
+
+If `bibtui` isn't installed, run it with `uvx bibtui …` or install it with
+`uv tool install bibtui`. `bibtui COMMAND --help` lists every option.
+
+## Rules
+
+- Always pass `--json` and read the result from stdout. Warnings and errors go
+  to stderr.
+- Before a change the user didn't spell out exactly, run it with `--dry-run`
+  first and show the user what would happen.
+- Before tagging, run `bibtui keywords FILE --json` and reuse existing keywords
+  instead of inventing near-duplicates ("glacier" vs. "glaciers").
+- `bibtui FILE` with no command opens the interactive TUI. Never run that.
+- If the user has the TUI open, it reloads your changes by itself.
+
+## Finding papers
+
+```bash
+bibtui search refs.bib 'k:firn y:2015-' --json
+bibtui list refs.bib --json --fields key,title_plain,year,keywords,abstract
+bibtui show refs.bib Smith2020 Jones2015 --json
+```
+
+Search syntax: plain words match whole words in title, author, keywords and
+cite key. `ice*` matches word starts, and `"sea ice"` matches a phrase.
+Prefixes pick one field: `t:` title, `a:` author, `j:` journal, `k:` keywords,
+`y:` year (`y:2015-`, `y:2010-2020`), `c:` cite key, `r:` read state
+(`r:to-read`, `r:skimmed`, `r:read`; unread is `NOT r:read`), `pr:` priority
+(`pr:high`, `pr:medium`, `pr:low`), `rt:` rating (`rt:>=4`, `rt:0` unrated).
+`AND` (implied), `OR`, `NOT` and parentheses combine terms:
+`a:(smith OR jones) NOT r:read`.
+
+Search does not look at abstracts. To answer "what is related to X", search
+for the obvious terms and synonyms. Then read
+`list --json --fields key,title_plain,abstract,keywords` and judge relevance
+yourself. Cite results by their cite key.
+
+## Adding references
+
+```bash
+bibtui add refs.bib --doi 10.5194/tc-15-1-2021 --keywords firn,snow --json
+bibtui add refs.bib --arxiv 2101.00001 --json
+bibtui add refs.bib --isbn 9780123694614 --json
+printf '%s' "$BIBTEX" | bibtui add refs.bib --bibtex - --json
+bibtui add refs.bib --doi 10.1000/xyz --pdf ~/Downloads/paper.pdf --json
+```
+
+- Exit 4 means the work is already in the library: the JSON names the existing
+  `key`. That's not a failure; tell the user.
+- The printed `entry.key` is the final cite key. It may have a suffix such as
+  `Smith2020a`, with `renamed_from` giving the original.
+- Prefer a DOI over pasted BibTeX: the metadata is fetched and normalized.
+
+## Adding PDFs
+
+```bash
+bibtui import-pdf refs.bib ~/Downloads/a.pdf ~/Downloads/b.pdf --dry-run --json
+bibtui import-pdf refs.bib ~/Downloads/a.pdf ~/Downloads/b.pdf --json
+```
+
+PDFs are **moved** into the user's PDF directory, which is set in the TUI;
+`--pdf-dir` overrides it. Each PDF gets a status:
+
+- `added`, `linked` (attached to an existing entry) or `already_present`:
+  done.
+- `ambiguous`: the PDF names several DOIs, listed in `candidates`.
+- `no_identifier`: no DOI, arXiv id or ISBN was found.
+- `lookup_failed`: the metadata couldn't be fetched.
+- `failed`: the PDF couldn't be moved or its cite key couldn't be resolved.
+
+For `ambiguous` and `no_identifier`, read the PDF's first page, find the
+work's DOI (or search the web for its title), then run
+`bibtui add refs.bib --doi DOI --pdf FILE --json`. Exit status 1 only means
+that some PDFs need this follow-up.
+
+If no PDF directory is configured, the command exits 2. Ask the user where
+PDFs should go and pass `--pdf-dir`.
+
+## Keywords
+
+```bash
+bibtui keywords refs.bib --json                       # [{keyword, count}]
+bibtui tag refs.bib Smith2020 Jones2015 --add firn --remove todo --json
+bibtui keywords refs.bib --rename remote-sensing="remote sensing" --dry-run --json
+bibtui keywords refs.bib --rename greenland=Greenland --json   # unify case
+bibtui keywords refs.bib --delete todo,tmp --json
+```
+
+Matching ignores case. Renaming to a keyword an entry already has merges them.
+To tag every paper about a topic, find the keys with `search` first, then pass
+them all to one `tag` call.
+
+## Exit codes
+
+| Code | Meaning |
+| ---- | ------- |
+| 0 | Success. An empty search result is also a success. |
+| 1 | `import-pdf`: some PDFs were not imported (see their status). |
+| 2 | Bad usage: wrong option, invalid query, missing file, no PDF directory. |
+| 3 | Not found: an unknown cite key (`tag` then changes nothing), or an unknown DOI, arXiv id or ISBN. |
+| 4 | Already in the library. |
+| 5 | Network error: retry later. |
