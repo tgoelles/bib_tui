@@ -81,8 +81,14 @@ PDFs are **moved** into the user's PDF directory, which is set in the TUI;
 
 For `ambiguous` and `no_identifier`, read the PDF's first page, find the
 work's DOI (or search the web for its title), then run
-`bibtui add refs.bib --doi DOI --pdf FILE --json`. Exit status 1 only means
-that some PDFs need this follow-up.
+`bibtui add refs.bib --doi DOI --pdf FILE --json`.
+
+For `lookup_failed`, try another identifier for the same work: an arXiv PDF
+(a DOI starting `10.48550/arXiv.`, or a file name like `2101.00001v1.pdf`)
+with `bibtui add refs.bib --arxiv ID --pdf FILE --json`, otherwise the DOI
+printed on the PDF. If the message is a network error, retry later.
+
+Exit status 1 only means that some PDFs need this follow-up.
 
 If no PDF directory is configured, the command exits 2. Ask the user where
 PDFs should go and pass `--pdf-dir`.
