@@ -1,3 +1,4 @@
+import re
 import unicodedata
 
 
@@ -72,8 +73,9 @@ def test_render_chicago_with_page_range() -> None:
 
     assert rendered
     assert "Deep Learning for Ice" in rendered
-    assert "101" in rendered
-    assert "108" in rendered
+    # citeproc-py 0.13+ applies Chicago's page-range rule (101–108 → 101–8);
+    # older versions print the range in full. Both are fine here.
+    assert re.search(r"101\s*[–-]\s*(108|8)\b", rendered), rendered
 
 
 def test_render_citation_preview_decodes_latex_escapes() -> None:
