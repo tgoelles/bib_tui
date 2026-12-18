@@ -25,6 +25,8 @@ _DEFAULT_STYLE = "copernicus-publications"
 # "chicago-15", which leaves `index` unassigned in FormatNumber._format_last_page and
 # raises UnboundLocalError for any entry with a page range. Fall back to the full last
 # page (expanded range) for unknown variants instead of failing the whole citation.
+# citeproc-py 0.13 supports these variants itself; this wrapper only matters for
+# older versions and can go once pyproject.toml requires citeproc-py>=0.13.
 _orig_format_last_page = FormatNumber._format_last_page
 
 
