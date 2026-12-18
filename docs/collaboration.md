@@ -31,6 +31,8 @@ works — the point worth making is that bibtui is built to cooperate with it:
   identical — so a commit shows only what you actually changed, and concurrent
   additions merge cleanly.
 - Every save writes a local backup first.
+- A `git pull` while bibtui is open is picked up automatically; if you have
+  unwritten changes, bibtui asks before writing over the pulled version.
 
 A typical rhythm: pull the latest library, work in bibtui ([add by
 DOI](guide/importing.md), [tag with keywords](guide/keywords.md), [fetch
