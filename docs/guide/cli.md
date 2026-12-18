@@ -13,6 +13,8 @@ bibtui show refs.bib Smith2020
 bibtui add refs.bib --doi 10.5194/tc-15-1-2021
 bibtui import-pdf refs.bib ~/Downloads/*.pdf
 bibtui tag refs.bib Smith2020 --add firn
+bibtui fill refs.bib --fields abstract
+bibtui set refs.bib Smith2020 year=2021
 ```
 
 Run `bibtui COMMAND --help` for every option.
@@ -62,7 +64,8 @@ bibtui add refs.bib --isbn 978-0-12-369461-4
 bibtui add refs.bib --bibtex citation.bib       # or '-' for standard input
 ```
 
-`add` fetches the metadata like [Import by DOI](importing.md) does. A work that
+`add` fetches the metadata like [Import by DOI](importing.md) does, including
+the abstract when the publisher deposited one. A work that
 is already in the library (same DOI, arXiv id or ISBN) is not added twice: the
 command prints the existing cite key and exits with status 4. A cite key that
 is taken gets a letter (`Smith2020a`); `--key` chooses your own.
@@ -98,6 +101,48 @@ those, find the DOI (an agent can read the PDF) and run
 Both commands use the PDF base directory from the TUI's settings. `--pdf-dir`
 overrides it, but entries then point into that directory, so keep it the same
 as the setting if you also use the TUI.
+
+## Filling in and correcting entries
+
+```bash
+bibtui fill refs.bib Smith2020 Jones2015 --fields abstract
+bibtui fill refs.bib --query 'k:albedo' --fields abstract,pages --dry-run
+bibtui fill refs.bib --fields all
+```
+
+`fill` looks up each entry's DOI and copies the fields it is missing: the
+abstract, title, author, year, journal, volume, number, pages, publisher or
+URL (`all` means every one of them). A field that already has a value is never
+changed. Abstracts come from CrossRef or, when the publisher didn't deposit
+one there, from [OpenAlex](https://openalex.org); they are stored as plain
+text. Without cite keys `fill` goes through every entry (or every one matching
+`--query`) that lacks one of the fields, and lists only the ones it looked up.
+Each gets a status:
+
+| Status | Meaning |
+| ------ | ------- |
+| `filled` | Fields were filled in (listed in `fields`). |
+| `nothing_found` | The DOI is known, but no source has the missing fields. |
+| `complete` | Nothing was missing. |
+| `no_doi` | The entry has no DOI, or its doi field doesn't hold one. |
+| `not_found` | Nobody knows the DOI. |
+| `failed` | The metadata could not be fetched. |
+
+The exit status is 1 if a DOI was unknown or a lookup failed.
+
+```bash
+bibtui set refs.bib Smith2020 year=2021 journal="The Cryosphere"
+bibtui set refs.bib Smith2020 doi=10.5194/tc-15-1-2021 note=
+bibtui set refs.bib Smith2020 read_state=read priority=high rating=4
+cat abstract.txt | bibtui set refs.bib Smith2020 --stdin abstract
+```
+
+`set` changes fields of one entry. Values are stored as written, as BibTeX;
+`field=` with nothing after it removes the field, and `type=` changes the entry
+type. `read_state` (`to-read`, `skimmed`, `read`), `priority` (`high`, `medium`,
+`low`, `unset`) and `rating` (0–5) are checked and stored the way the TUI does.
+A value that would break the file, such as an unbalanced brace, is refused.
+The cite key can't be changed with `set`; keywords are changed with `tag`.
 
 ## Keywords
 
@@ -147,7 +192,7 @@ errors go to stderr.
 | Exit code | Meaning |
 | --------- | ------- |
 | 0 | Success. A search that finds nothing is a success too. |
-| 1 | `import-pdf` could not import some of the PDFs. |
+| 1 | `import-pdf` could not import some of the PDFs; `fill` met an unknown DOI or a failed lookup. |
 | 2 | Bad usage: a missing file, an unknown option or field, an invalid query, no PDF directory. |
 | 3 | Not found: a cite key that isn't in the file (`show` still prints the others; `tag` changes nothing), or a DOI, arXiv id or ISBN nobody knows. |
 | 4 | Already in the library: same DOI, arXiv id or ISBN, or the same cite key and title. |

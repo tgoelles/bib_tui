@@ -8,6 +8,7 @@ from habanero.exceptions import RequestError
 from bibtui.utils.dates import now_date_added_value
 from bibtui.utils.doi import normalize_doi
 
+from .abstracts import clean_abstract
 from .citekeys import author_year_base
 from .models import BibEntry
 
@@ -276,5 +277,6 @@ def fetch_by_doi(doi: str) -> BibEntry:
         journal=journal,
         doi=doi,
         url=_landing_url(msg),
+        abstract=clean_abstract(str(msg.get("abstract") or "")),
         raw_fields=raw,
     )

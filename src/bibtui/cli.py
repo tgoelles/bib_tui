@@ -19,6 +19,7 @@ the TUI needs.
 
 import json
 import logging
+import re
 import sys
 import time
 from collections.abc import Iterable
@@ -168,6 +169,34 @@ def _print_json(data) -> None:
     click.echo(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _compile_query(query: str):
+    """The matcher for *query*; an unknown prefix or bad syntax is a usage error."""
+    from bibtui.bib.search import (
+        FIELD_PREFIXES,
+        QueryError,
+        compile_query,
+        unknown_prefixes,
+    )
+
+    unknown = unknown_prefixes(query)
+    if unknown:
+        # The first, short prefix of each field: t:, a:, j:, ab:, …
+        shortest: dict[str, str] = {}
+        for prefix, field in FIELD_PREFIXES.items():
+            shortest.setdefault(field, prefix)
+        known = " ".join(f"{p}:" for p in shortest.values())
+        names = ", ".join(f"{p}:" for p in unknown)
+        raise CliError(
+            f"unknown field prefix {names} (known: {known}); quote the term "
+            "to search for it as text",
+            EXIT_USAGE,
+        )
+    try:
+        return compile_query(query)
+    except QueryError as e:
+        raise CliError(f"invalid query: {e}", EXIT_USAGE) from None
+
+
 def _print_entries(
     entries: list[BibEntry], fields: tuple[str, ...], as_json: bool, count: bool
 ) -> None:
@@ -258,31 +287,8 @@ def search_cmd(
       bibtui search refs.bib '(t:dust OR ab:dust) greenland' --count
       bibtui search refs.bib 'a:(smith OR jones) NOT r:read' --json
     """
-    from bibtui.bib.search import (
-        FIELD_PREFIXES,
-        QueryError,
-        compile_query,
-        unknown_prefixes,
-    )
-
     selected = _parse_fields(fields)
-    unknown = unknown_prefixes(query)
-    if unknown:
-        # The first, short prefix of each field: t:, a:, j:, ab:, …
-        shortest = {}
-        for prefix, field in FIELD_PREFIXES.items():
-            shortest.setdefault(field, prefix)
-        known = " ".join(f"{p}:" for p in shortest.values())
-        names = ", ".join(f"{p}:" for p in unknown)
-        raise CliError(
-            f"unknown field prefix {names} (known: {known}); quote the term "
-            "to search for it as text",
-            EXIT_USAGE,
-        )
-    try:
-        matcher = compile_query(query)
-    except QueryError as e:
-        raise CliError(f"invalid query: {e}", EXIT_USAGE) from None
+    matcher = _compile_query(query)
     found = [e for e in _load(bib_file) if matcher(e)]
     if limit is not None and not count:
         found = found[:limit]
@@ -652,7 +658,323 @@ def import_pdf_cmd(
         sys.exit(EXIT_FAILED)
 
 
+@click.command("fill")
+@BIB_FILE
+@click.argument("keys", nargs=-1)
+@click.option(
+    "--fields",
+    "fill_fields",
+    required=True,
+    metavar="FIELD,...",
+    help="Fields to fill, or 'all': abstract, title, author, year, journal, "
+    "volume, number, pages, publisher, url.",
+)
+@click.option("--query", help="Only entries matching this search query.")
+@DRY_RUN_OPTION
+@JSON_OPTION
+def fill_cmd(
+    bib_file: str,
+    keys: tuple[str, ...],
+    fill_fields: str,
+    query: str | None,
+    dry_run: bool,
+    as_json: bool,
+) -> None:
+    """Fill in missing fields of entries in BIB_FILE from their DOI.
+
+    Looks up each entry's DOI (CrossRef or doi.org; abstracts also from
+    OpenAlex) and copies the requested fields the entry doesn't have yet.
+    A field that already has a value is never changed. Without KEYS, every
+    entry (or every one matching --query) that lacks a field is looked up.
+
+    Statuses: filled, nothing_found (no source had it), no_doi, not_found
+    (the DOI is unknown), failed (network). Exit status 1 if any lookup
+    failed or a DOI was unknown.
+
+    \b
+    Examples:
+      bibtui fill refs.bib Smith2020 Jones2015 --fields abstract
+      bibtui fill refs.bib --query 'k:albedo' --fields abstract,pages --dry-run
+      bibtui fill refs.bib --fields all --json
+    """
+    from bibtui.bib.library import FILLABLE_FIELDS
+
+    names = split_keywords(fill_fields)
+    if names == ["all"]:
+        names = list(FILLABLE_FIELDS)
+    unknown = [n for n in names if n not in FILLABLE_FIELDS]
+    if unknown or not names:
+        raise click.BadParameter(
+            f"can't fill {', '.join(unknown) or 'nothing'}; choose from "
+            f"{', '.join(FILLABLE_FIELDS)} or all",
+            param_hint="--fields",
+        )
+    matcher = _compile_query(query) if query else None
+    entries = _load(bib_file)
+    by_key = {e.key: e for e in entries}
+    if keys:
+        missing = [k for k in keys if k not in by_key]
+        if missing:
+            _fail(EXIT_NOT_FOUND, _missing_keys_message(missing, by_key))
+        targets = [by_key[k] for k in dict.fromkeys(keys)]
+    else:
+        targets = entries
+    if matcher is not None:
+        targets = [e for e in targets if matcher(e)]
+
+    results, summary = _fill_entries(targets, names, report_all=bool(keys))
+    _write(entries, bib_file, dry_run, summary["filled"] > 0)
+
+    if as_json:
+        _print_json({"dry_run": dry_run, "summary": summary, "results": results})
+    else:
+        for r in results:
+            detail = ", ".join(r.get("fields", {})) or r.get("message", "")
+            click.echo(f"{r['status']}\t{r['key']}\t{detail}")
+        click.echo(
+            ", ".join(f"{n} {status}" for status, n in summary.items() if n), err=True
+        )
+        _dry_run_note(dry_run)
+    if summary["failed"] or summary["not_found"]:
+        sys.exit(EXIT_FAILED)
+
+
+def _fill_entries(
+    targets: list[BibEntry], names: list[str], *, report_all: bool
+) -> tuple[list[dict], dict[str, int]]:
+    """Look up and fill *targets*; per-entry results and a summary.
+
+    With *report_all*, entries with nothing missing or no DOI are listed
+    too; otherwise only the ones looked up, so a run over a whole library
+    stays readable.
+    """
+    import copy
+
+    from bibtui.bib.abstracts import fetch_openalex_abstract
+    from bibtui.bib.doi import fetch_by_doi
+    from bibtui.bib.library import fill_entry, fillable_doi, missing_fields
+
+    summary = dict.fromkeys(
+        ("filled", "nothing_found", "complete", "no_doi", "not_found", "failed"), 0
+    )
+    results: list[dict] = []
+    looked_up = 0
+    for entry in targets:
+        need = missing_fields(entry, names)
+        doi = fillable_doi(entry)
+        if not need or not doi:
+            status = "complete" if not need else "no_doi"
+            summary[status] += 1
+            if report_all:
+                results.append({"key": entry.key, "status": status})
+            continue
+        if looked_up:
+            time.sleep(_LOOKUP_PAUSE_SECONDS)
+        looked_up += 1
+        result: dict = {"key": entry.key, "doi": doi}
+        try:
+            fetched = fetch_by_doi(doi)
+        except LookupError as e:
+            result.update(status="not_found", message=str(e))
+        except Exception as e:  # noqa: BLE001 — httpx, or httpx2 from habanero
+            result.update(status="failed", message=f"could not fetch metadata: {e}")
+        else:
+            if "abstract" in need and not fetched.abstract:
+                try:
+                    fetched.abstract = fetch_openalex_abstract(doi)
+                except Exception:  # noqa: BLE001 — the abstract is optional
+                    pass
+            before = copy.deepcopy(entry)
+            filled = fill_entry(entry, fetched, need)
+            if filled and not _serializable(entry):
+                entry.__dict__.update(before.__dict__)
+                result.update(
+                    status="failed", message="the fetched values would break the file"
+                )
+            elif filled:
+                result.update(status="filled", fields=filled)
+            else:
+                result.update(
+                    status="nothing_found",
+                    message=f"no source has {', '.join(need)}",
+                )
+        summary[result["status"]] += 1
+        results.append(result)
+    return results, summary
+
+
+# Fields set stores somewhere else than the field of the same name, with
+# what they accept.
+_SPECIAL_SET_FIELDS = {
+    "rating": "0 to 5",
+    "read_state": "to-read, skimmed, read or empty",
+    "priority": "high, medium, low or unset",
+}
+_FIELD_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+
+
+@click.command("set")
+@BIB_FILE
+@click.argument("key")
+@click.argument("assignments", nargs=-1, metavar="FIELD=VALUE...")
+@click.option(
+    "--stdin",
+    "stdin_field",
+    metavar="FIELD",
+    help="Read FIELD's value from standard input (for long text).",
+)
+@DRY_RUN_OPTION
+@JSON_OPTION
+def set_cmd(
+    bib_file: str,
+    key: str,
+    assignments: tuple[str, ...],
+    stdin_field: str | None,
+    dry_run: bool,
+    as_json: bool,
+) -> None:
+    """Set fields of the entry KEY in BIB_FILE.
+
+    Each FIELD=VALUE stores VALUE as written, as BibTeX (LaTeX stays as it
+    is); FIELD= with nothing after it removes the field. `type` changes the
+    entry type. rating (0-5), read_state (to-read, skimmed, read) and
+    priority (high, medium, low, unset) are checked. The cite key can't be
+    changed here. Use `tag` for keywords.
+
+    \b
+    Examples:
+      bibtui set refs.bib Navari2018 year=2018
+      bibtui set refs.bib Smith2020 read_state=read rating=4
+      bibtui set refs.bib Smith2020 doi=10.1000/xyz note=
+      cat abstract.txt | bibtui set refs.bib Smith2020 --stdin abstract
+    """
+    pairs: list[tuple[str, str]] = []
+    for item in assignments:
+        name, sep, value = item.partition("=")
+        if not sep:
+            raise click.BadParameter(
+                f"expected FIELD=VALUE, got {item!r}", param_hint="FIELD=VALUE"
+            )
+        pairs.append((name.strip().lower(), value.strip()))
+    if stdin_field:
+        pairs.append(
+            (stdin_field.strip().lower(), click.get_text_stream("stdin").read().strip())
+        )
+    if not pairs:
+        raise click.UsageError("give FIELD=VALUE or --stdin FIELD")
+    for name, _ in pairs:
+        if name in ("key", "id", "entrytype"):
+            raise click.BadParameter(
+                "the cite key can't be changed with set; edit it in the TUI",
+                param_hint="FIELD=VALUE",
+            )
+        if not _FIELD_NAME_RE.match(name):
+            raise click.BadParameter(
+                f"not a field name: {name!r}", param_hint="FIELD=VALUE"
+            )
+
+    entries = _load(bib_file)
+    by_key = {e.key: e for e in entries}
+    if key not in by_key:
+        _fail(EXIT_NOT_FOUND, _missing_keys_message([key], by_key))
+    entry = by_key[key]
+
+    import copy
+
+    before = copy.deepcopy(entry)
+    changed: dict[str, dict[str, str]] = {}
+    for name, value in pairs:
+        old, new = _set_field(entry, name, value)
+        if old != new:
+            changed[name] = {"old": old, "new": new}
+    if changed and not _serializable(entry):
+        entry.__dict__.update(before.__dict__)
+        _fail(EXIT_USAGE, "these values would break the .bib file (unbalanced braces?)")
+    _write(entries, bib_file, dry_run, bool(changed))
+
+    if as_json:
+        _print_json({"dry_run": dry_run, "key": key, "changed": changed})
+    else:
+        for name, change in changed.items():
+            click.echo(f"{name}: {_short(change['old'])} → {_short(change['new'])}")
+        if not changed:
+            click.echo("nothing changed", err=True)
+        _dry_run_note(dry_run)
+
+
+def _short(value: str, width: int = 60) -> str:
+    if not value:
+        return "(empty)"
+    return value if len(value) <= width else value[: width - 1] + "…"
+
+
+def _set_field(entry: BibEntry, name: str, value: str) -> tuple[str, str]:
+    """Set *name* on *entry*; its old and new value, as text."""
+    from bibtui.bib.models import PRIORITY_LABELS, READ_STATES
+    from bibtui.bib.validate import _normalize_doi
+
+    if name == "type":
+        if not value or not _FIELD_NAME_RE.match(value.lower()):
+            raise click.BadParameter(f"not an entry type: {value!r}", param_hint="type")
+        old, entry.entry_type = entry.entry_type, value.lower()
+        return old, entry.entry_type
+    if name in ("read_state", "readstatus"):
+        value = value.lower()
+        if value not in READ_STATES:
+            raise click.BadParameter(
+                f"{value!r}; use {_SPECIAL_SET_FIELDS['read_state']}",
+                param_hint="read_state",
+            )
+        old, entry.read_state = entry.read_state, value
+        return old, value
+    if name == "priority":
+        by_label = {label: n for n, label in PRIORITY_LABELS.items()}
+        number = by_label.get(value.lower() or "unset")
+        if number is None:
+            raise click.BadParameter(
+                f"{value!r}; use {_SPECIAL_SET_FIELDS['priority']}",
+                param_hint="priority",
+            )
+        old = PRIORITY_LABELS[entry.priority]
+        entry.priority = number
+        return old, PRIORITY_LABELS[number]
+    if name == "rating":
+        if not (value.isdigit() and 0 <= int(value) <= 5) and value:
+            raise click.BadParameter(
+                f"{value!r}; use {_SPECIAL_SET_FIELDS['rating']}", param_hint="rating"
+            )
+        old = str(entry.rating)
+        entry.rating = int(value or 0)
+        return old, str(entry.rating)
+    if name == "doi":
+        value = _normalize_doi(value)
+    old = entry.get_field(name)
+    if value:
+        entry.set_field(name, value)
+    elif name in entry.raw_fields:
+        del entry.raw_fields[name]
+    else:
+        entry.set_field(name, "")
+    return old, entry.get_field(name)
+
+
 # ── helpers for the commands that write ────────────────────────────────────
+
+
+def _serializable(entry: BibEntry) -> bool:
+    """Whether *entry* can be written; bibtexparser's complaints stay quiet.
+
+    The check parses the entry, and bibtexparser logs its parse error for a
+    value that would break the file, which looks like a crash. The command
+    says what's wrong itself.
+    """
+    log = logging.getLogger("bibtexparser")
+    level = log.level
+    log.setLevel(logging.CRITICAL)
+    try:
+        return parser.is_serializable_entry(entry)
+    finally:
+        log.setLevel(level)
 
 
 def _fail(code: int, message: str) -> NoReturn:
@@ -763,4 +1085,6 @@ COMMANDS = (
     tag_cmd,
     add_cmd,
     import_pdf_cmd,
+    fill_cmd,
+    set_cmd,
 )
