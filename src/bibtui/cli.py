@@ -637,8 +637,6 @@ def _fetch_entry(source: str, value) -> BibEntry:
         except ValueError as e:
             _fail(EXIT_USAGE, str(e))
 
-    import httpx
-
     from bibtui.bib.arxiv import fetch_by_arxiv_id
     from bibtui.bib.doi import fetch_by_doi
     from bibtui.bib.isbn import fetch_by_isbn
@@ -650,7 +648,7 @@ def _fetch_entry(source: str, value) -> BibEntry:
         _fail(EXIT_NOT_FOUND, str(e))
     except ValueError as e:  # an invalid ISBN
         _fail(EXIT_USAGE, str(e))
-    except httpx.HTTPError as e:
+    except Exception as e:  # noqa: BLE001 — httpx, or httpx2 from newer habanero
         _fail(EXIT_NETWORK, f"could not fetch metadata: {e}")
 
 

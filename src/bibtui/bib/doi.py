@@ -176,13 +176,16 @@ def _year(msg: dict) -> str:
 def _is_not_found(error: Exception) -> bool:
     """Whether *error* from ``Crossref.works`` means CrossRef has no such DOI.
 
-    For a DOI lookup habanero raises ``httpx.HTTPStatusError`` on a 404;
-    its other paths turn a JSON error body into ``RequestError``. Both are
-    accepted, so a habanero update can't silently disable the fallback.
+    habanero raises an ``HTTPStatusError`` on a 404: from ``httpx`` up to
+    habanero 2.3, from its own ``httpx2`` package since. Its other paths turn
+    a JSON error body into ``RequestError``. Any error carrying a 404
+    response is accepted, so a habanero update can't silently disable the
+    fallback (#90).
     """
-    if isinstance(error, httpx.HTTPStatusError):
-        return error.response.status_code == 404
-    return isinstance(error, RequestError) and error.status_code == 404
+    if isinstance(error, RequestError):
+        return error.status_code == 404
+    response = getattr(error, "response", None)
+    return getattr(response, "status_code", None) == 404
 
 
 def fetch_by_doi(doi: str) -> BibEntry:
@@ -192,7 +195,7 @@ def fetch_by_doi(doi: str) -> BibEntry:
     cr = Crossref()
     try:
         msg = cr.works(ids=doi)["message"]
-    except (httpx.HTTPStatusError, RequestError) as e:
+    except Exception as e:  # noqa: BLE001 — the error class depends on habanero's version
         if not _is_not_found(e):
             raise
         # Not a Crossref DOI: ask doi.org, which knows every agency's DOIs.
