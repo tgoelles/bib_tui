@@ -17,6 +17,28 @@ bibtui tag refs.bib Smith2020 --add firn
 
 Run `bibtui COMMAND --help` for every option.
 
+## Teaching your agent bibtui
+
+Agents work best when told how a tool is meant to be used. bibtui ships a
+[skill](https://github.com/tgoelles/bib_tui/blob/main/skills/bibtui/SKILL.md)
+that tells an agent the commands, the search syntax and the rules (use
+`--json`, `--dry-run` first, reuse existing keywords).
+
+For **Claude Code**, install it for all your projects:
+
+```bash
+mkdir -p ~/.claude/skills/bibtui
+curl -fsSL https://raw.githubusercontent.com/tgoelles/bib_tui/main/skills/bibtui/SKILL.md \
+  -o ~/.claude/skills/bibtui/SKILL.md
+```
+
+or for one project, in `.claude/skills/bibtui/SKILL.md` inside it. Claude then
+uses bibtui by itself whenever you ask about your bibliography.
+
+**Other agents** (Codex, Cursor, Gemini CLI, …): paste the skill's text,
+without the header between the `---` lines, into the agent's instructions
+file, such as `AGENTS.md`, or point the agent at it.
+
 ## Reading
 
 | Command | What it prints |
