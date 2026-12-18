@@ -1,5 +1,7 @@
 """Unit tests for bib_tui.bib.doi — all network calls mocked."""
 
+import importlib
+from contextlib import ExitStack, contextmanager
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -431,23 +433,26 @@ def test_crossref_resolver_url_is_not_stored() -> None:
 
 # The tests above stub Crossref itself. These run habanero's real request
 # code against faked HTTP responses, so the exception it actually raises
-# for an unknown DOI is what the fallback has to catch. habanero and
-# bibtui.bib.doi share the httpx module, so one fake answers both by URL.
+# for an unknown DOI is what the fallback has to catch. Up to habanero 2.3
+# it uses httpx, like bibtui.bib.doi; newer versions use their own httpx2,
+# whose errors are different classes. Both modules' ``get`` are faked, each
+# answering with its own Response class, so the tests are true to whichever
+# habanero is installed.
 
 
-def _fake_http(crossref_status: int, *, json_body: bool, calls: list[str]):
+def _fake_http(crossref_status: int, *, json_body: bool, calls: list[str], module):
     def fake_get(url, **kwargs):
         calls.append(url)
-        request = httpx.Request("GET", url)
+        request = module.Request("GET", url)
         if url.startswith("https://doi.org/"):
-            return httpx.Response(200, json=_DATACITE_CSL, request=request)
+            return module.Response(200, json=_DATACITE_CSL, request=request)
         if json_body:
-            return httpx.Response(
+            return module.Response(
                 crossref_status,
                 json={"status": "error", "message": [{"message": "Not found"}]},
                 request=request,
             )
-        return httpx.Response(
+        return module.Response(
             crossref_status,
             text="Resource not found.",
             headers={"Content-Type": "text/plain"},
@@ -457,11 +462,25 @@ def _fake_http(crossref_status: int, *, json_body: bool, calls: list[str]):
     return fake_get
 
 
+@contextmanager
+def _fake_network(crossref_status: int, *, json_body: bool, calls: list[str]):
+    with ExitStack() as stack:
+        for name in ("httpx", "httpx2"):
+            try:
+                module = importlib.import_module(name)
+            except ImportError:
+                continue
+            fake = _fake_http(
+                crossref_status, json_body=json_body, calls=calls, module=module
+            )
+            stack.enter_context(patch(f"{name}.get", side_effect=fake))
+        yield
+
+
 @pytest.mark.parametrize("json_body", [False, True])
 def test_real_habanero_404_triggers_doi_org_fallback(json_body: bool) -> None:
     calls: list[str] = []
-    fake = _fake_http(404, json_body=json_body, calls=calls)
-    with patch("httpx.get", side_effect=fake):
+    with _fake_network(404, json_body=json_body, calls=calls):
         e = fetch_by_doi("10.25966/nr2c-s697")
     assert calls[0].startswith("https://api.crossref.org/works/10.25966/nr2c-s697")
     assert calls[1] == "https://doi.org/10.25966/nr2c-s697"
@@ -470,10 +489,41 @@ def test_real_habanero_404_triggers_doi_org_fallback(json_body: bool) -> None:
 
 def test_real_habanero_server_error_is_not_masked() -> None:
     calls: list[str] = []
-    fake = _fake_http(503, json_body=False, calls=calls)
-    with patch("httpx.get", side_effect=fake), pytest.raises(httpx.HTTPStatusError):
+    with (
+        _fake_network(503, json_body=False, calls=calls),
+        pytest.raises(Exception) as excinfo,
+    ):
         fetch_by_doi("10.1000/test")
+    assert excinfo.value.response.status_code == 503
     assert not any(c.startswith("https://doi.org/") for c in calls)
+
+
+class _OtherHTTPStatusError(Exception):
+    """An HTTP error from another library, such as habanero's httpx2."""
+
+    def __init__(self, status: int):
+        super().__init__(f"{status}")
+        self.response = MagicMock(status_code=status)
+
+
+@pytest.mark.parametrize(("status", "fallback"), [(404, True), (500, False)])
+def test_404_from_any_http_library_triggers_fallback(
+    status: int, fallback: bool
+) -> None:
+    cr = MagicMock()
+    cr.works.side_effect = _OtherHTTPStatusError(status)
+    with (
+        patch("bibtui.bib.doi.Crossref", return_value=cr),
+        patch(
+            "bibtui.bib.doi.httpx.get", return_value=_csl_response(_DATACITE_CSL)
+        ) as doi_org,
+    ):
+        if fallback:
+            assert fetch_by_doi("10.25966/x").key == "Flores2019"
+        else:
+            with pytest.raises(_OtherHTTPStatusError):
+                fetch_by_doi("10.25966/x")
+    assert doi_org.called is fallback
 
 
 @pytest.mark.parametrize(

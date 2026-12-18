@@ -370,14 +370,22 @@ def test_add_unknown_doi_exits_3(bib) -> None:
     assert "DOI not found" in result.stderr
 
 
-def test_add_network_error_exits_5(bib) -> None:
-    import httpx
+class _Httpx2ConnectError(Exception):
+    """Newer habanero raises errors from its own httpx2, not httpx."""
 
-    with patch(
-        "bibtui.bib.doi.fetch_by_doi", side_effect=httpx.ConnectError("offline")
-    ):
+
+@pytest.mark.parametrize(
+    "error_factory",
+    [
+        lambda: __import__("httpx").ConnectError("offline"),
+        lambda: _Httpx2ConnectError("offline"),
+    ],
+)
+def test_add_network_error_exits_5(bib, error_factory) -> None:
+    with patch("bibtui.bib.doi.fetch_by_doi", side_effect=error_factory()):
         result = run("add", bib, "--doi", "10.1000/new")
     assert result.exit_code == 5
+    assert "could not fetch metadata" in result.stderr
 
 
 def test_add_needs_exactly_one_source(bib) -> None:

@@ -5,6 +5,10 @@ on:
         branches: [main]
     pull_request:
         branches: [main]
+    schedule:
+        # Weekly, so a dependency release that breaks bibtui shows up even
+        # when nothing is pushed.
+        - cron: "0 6 * * 1"
 
 jobs:
     test:
@@ -27,6 +31,26 @@ jobs:
 
             - name: Run linter
               run: uv run ruff check src/
+
+            - name: Run tests
+              run: uv run pytest -m "not network" -q
+
+    # Users install with pip or uv tool, which pick the newest dependency
+    # versions, not uv.lock. Test those too: habanero 2.4 switching to its own
+    # httpx2 broke the doi.org fallback while the locked tests stayed green.
+    test-latest-deps:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Install uv
+              uses: astral-sh/setup-uv@v5
+
+            - name: Set up Python
+              run: uv python install 3.14
+
+            - name: Install the newest dependency versions
+              run: uv sync --all-extras --upgrade
 
             - name: Run tests
               run: uv run pytest -m "not network" -q
