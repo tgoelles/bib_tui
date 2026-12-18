@@ -59,6 +59,7 @@ Quote a value that contains a space, e.g. `k:"sea ice"`:
 | `a:` / `author:`       | author             | `a:smith`          |
 | `t:` / `title:`        | title              | `t:glacier`        |
 | `j:` / `journal:`      | journal            | `j:nature`         |
+| `ab:` / `abstract:`    | abstract           | `ab:"black carbon"` |
 | `k:` / `kw:`           | keyword            | `k:"sea ice"`      |
 | `y:` / `year:`         | year, range or comparison | `y:2015-2023` |
 | `u:` / `url:`          | URL                | `u:arxiv`          |

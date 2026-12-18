@@ -2,7 +2,7 @@
 
 A query is a list of terms. A term is a plain word (searched in title, author,
 keywords and cite key) or ``prefix:value`` for one field (``a:smith``,
-``y:2010-``). Text matches whole words, as in Web of Science: ``ice`` finds
+``y:2010-``, ``ab:dust`` for the abstract). Text matches whole words, as in Web of Science: ``ice`` finds
 "ice" and "ice-sheet" but not "price" or "iceberg"; ``ice*`` finds words
 starting with "ice"; ``"sea ice"`` finds the phrase. A plain word also finds
 whole words of the cite key, where letters and digits are separate words
@@ -49,6 +49,9 @@ FIELD_PREFIXES: dict[str, str] = {
     "author": "author",
     "j": "journal",
     "journal": "journal",
+    "ab": "abstract",
+    "abs": "abstract",
+    "abstract": "abstract",
     "k": "keywords",
     "kw": "keywords",
     "keyword": "keywords",
@@ -320,7 +323,7 @@ def _end_edge(char: str, digit_edges: bool) -> str:
 def _term_matcher(field: str | None, value: str) -> Matcher:
     """A matcher for one (already lower-cased) term in *field* (``None`` for a
     plain word, searched in title, author, keywords and cite key)."""
-    if field in (None, "title", "author", "keywords", "journal"):
+    if field in (None, "title", "author", "keywords", "journal", "abstract"):
         words = _word_matcher(value)
         if field is None:
             key_words = _word_matcher(value, digit_edges=True)
@@ -336,6 +339,8 @@ def _term_matcher(field: str | None, value: str) -> Matcher:
             return lambda entry: words(decode_latex(entry.author).lower())
         if field == "keywords":
             return lambda entry: words(entry.keywords.lower())
+        if field == "abstract":
+            return lambda entry: words(decode_latex(entry.abstract).lower())
         return lambda entry: words(
             decode_latex(entry.journal or entry.raw_fields.get("booktitle", "")).lower()
         )
@@ -460,6 +465,25 @@ class _Parser:
         if inner is None:
             raise QueryError("empty parentheses")
         return inner
+
+
+_QUOTED_RE = re.compile(r'"[^"]*("|$)')
+_TERM_PREFIX_RE = re.compile(r"(?:^|[\s(])([A-Za-z]+):")
+
+
+def unknown_prefixes(query: str) -> list[str]:
+    """Prefixes in *query* that aren't field prefixes (``abstrct:x`` → ``abstrct``).
+
+    :func:`compile_query` searches such a term as plain text, which suits the
+    search box while typing. A script or agent rather wants to hear that
+    ``foo:bar`` doesn't search a field ``foo``. Quoted text is ignored, and so
+    is anything after a term's first colon (``u:https://…``).
+    """
+    unknown: list[str] = []
+    for prefix in _TERM_PREFIX_RE.findall(_QUOTED_RE.sub(" ", query)):
+        if prefix.lower() not in FIELD_PREFIXES and prefix not in unknown:
+            unknown.append(prefix)
+    return unknown
 
 
 def compile_query(query: str) -> Matcher:

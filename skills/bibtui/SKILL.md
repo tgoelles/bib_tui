@@ -15,8 +15,10 @@ If `bibtui` isn't installed, run it with `uvx bibtui …` or install it with
 
 ## Rules
 
-- Always pass `--json` and read the result from stdout. Warnings and errors go
-  to stderr.
+- Always pass `--json` and read the result from stdout. Errors come as
+  `{"status": "error", "message": …, "exit_code": …}`; warnings go to stderr.
+- Libraries can hold thousands of entries. Never `list` a whole library with
+  long fields: search, check the size with `--count`, and use `--limit`.
 - Before a change the user didn't spell out exactly, run it with `--dry-run`
   first and show the user what would happen.
 - Before tagging, run `bibtui keywords FILE --json` and reuse existing keywords
@@ -27,24 +29,30 @@ If `bibtui` isn't installed, run it with `uvx bibtui …` or install it with
 ## Finding papers
 
 ```bash
-bibtui search refs.bib 'k:firn y:2015-' --json
-bibtui list refs.bib --json --fields key,title_plain,year,keywords,abstract
+bibtui search refs.bib '(t:firn OR ab:firn) y:2015-' --count
+bibtui search refs.bib '(t:firn OR ab:firn) y:2015-' --json --limit 50
 bibtui show refs.bib Smith2020 Jones2015 --json
 ```
 
 Search syntax: plain words match whole words in title, author, keywords and
 cite key. `ice*` matches word starts, and `"sea ice"` matches a phrase.
-Prefixes pick one field: `t:` title, `a:` author, `j:` journal, `k:` keywords,
-`y:` year (`y:2015-`, `y:2010-2020`), `c:` cite key, `r:` read state
-(`r:to-read`, `r:skimmed`, `r:read`; unread is `NOT r:read`), `pr:` priority
-(`pr:high`, `pr:medium`, `pr:low`), `rt:` rating (`rt:>=4`, `rt:0` unrated).
-`AND` (implied), `OR`, `NOT` and parentheses combine terms:
-`a:(smith OR jones) NOT r:read`.
+Prefixes pick one field: `t:` title, `a:` author, `j:` journal, `ab:`
+abstract, `k:` keywords, `y:` year (`y:2015-`, `y:2010-2020`), `c:` cite key,
+`r:` read state (`r:to-read`, `r:skimmed`, `r:read`; unread is `NOT r:read`),
+`pr:` priority (`pr:high`, `pr:medium`, `pr:low`), `rt:` rating (`rt:>=4`,
+`rt:0` unrated). `AND` (implied), `OR`, `NOT` and parentheses combine terms:
+`a:(smith OR jones) NOT r:read`. Any other `word:` prefix is an error (exit 2).
 
-Search does not look at abstracts. To answer "what is related to X", search
-for the obvious terms and synonyms. Then read
-`list --json --fields key,title_plain,abstract,keywords` and judge relevance
-yourself. Cite results by their cite key.
+To answer "what is related to X":
+
+1. Search the topic and its synonyms in titles, keywords and abstracts:
+   `'(dust OR ab:dust OR "mineral aerosol" OR ab:"mineral aerosol") greenland'`.
+2. Check `--count`. If there are too many, narrow it down (a second term, a
+   year range) rather than reading everything.
+3. Read the candidates: `search … --json --fields key,title_plain,year,abstract
+   --limit 50`, or `show KEY… --json` for a few.
+4. Judge relevance yourself, group the results by subtopic, and cite them by
+   cite key. A keyword or word match alone doesn't make a paper relevant.
 
 ## Adding references
 

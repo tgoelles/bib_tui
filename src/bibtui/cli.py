@@ -18,6 +18,7 @@ the TUI needs.
 """
 
 import json
+import logging
 import sys
 import time
 from collections.abc import Iterable
@@ -41,6 +42,36 @@ EXIT_USAGE = 2
 EXIT_NOT_FOUND = 3
 EXIT_DUPLICATE = 4
 EXIT_NETWORK = 5
+
+
+class CliError(click.ClickException):
+    """An error that ends a command with *exit_code*.
+
+    With ``--json``, the command group also prints it on stdout as
+    ``{"status": "error", "message": …, "exit_code": …}``, plus *data*
+    (``status="duplicate", key=…`` for a work already in the library), so a
+    program reading stdout always gets JSON (see ``bibtui.main``).
+    """
+
+    def __init__(self, message: str, exit_code: int, **data) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+        self.data = data
+
+    def show(self, file=None) -> None:
+        click.echo(f"error: {self.format_message()}", err=True)
+
+
+def error_json(error: click.ClickException) -> dict:
+    """The JSON printed on stdout for *error* when ``--json`` was given."""
+    data = getattr(error, "data", {})
+    return {
+        "status": data.get("status", "error"),
+        "message": error.format_message(),
+        "exit_code": error.exit_code,
+        **{k: v for k, v in data.items() if k != "status"},
+    }
+
 
 # Pause between metadata lookups of one import-pdf run, as in the TUI.
 _LOOKUP_PAUSE_SECONDS = 0.2
@@ -137,12 +168,43 @@ def _print_json(data) -> None:
     click.echo(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _print_entries(
+    entries: list[BibEntry], fields: tuple[str, ...], as_json: bool, count: bool
+) -> None:
+    if count:
+        if as_json:
+            _print_json({"count": len(entries)})
+        else:
+            click.echo(len(entries))
+    elif as_json:
+        _print_json([entry_to_dict(e, fields) for e in entries])
+    else:
+        _print_table(entries)
+
+
+def _missing_keys_message(missing: list[str], keys: Iterable[str]) -> str:
+    """``no entry with key smith2020 (did you mean Smith2020?)``."""
+    by_lower: dict[str, str] = {}
+    for k in keys:
+        by_lower.setdefault(k.lower(), k)
+    parts = []
+    for k in missing:
+        hint = by_lower.get(k.lower())
+        parts.append(f"{k} (did you mean {hint}?)" if hint else k)
+    return f"no entry with key {', '.join(parts)}; cite keys are case-sensitive"
+
+
 def _print_table(entries: list[BibEntry]) -> None:
     """One tab-separated line per entry: key, year, first author, title."""
     for e in entries:
         click.echo(f"{e.key}\t{e.year}\t{e.authors_short}\t{e.title_short}")
 
 
+COUNT_OPTION = click.option(
+    "--count",
+    is_flag=True,
+    help='Print only the number of entries (JSON: {"count": N}).',
+)
 FIELDS_OPTION = click.option(
     "--fields",
     help="Comma-separated JSON fields (default: "
@@ -157,14 +219,14 @@ FIELDS_OPTION = click.option(
 @BIB_FILE
 @JSON_OPTION
 @FIELDS_OPTION
-def list_cmd(bib_file: str, as_json: bool, fields: str | None) -> None:
-    """List every entry of BIB_FILE."""
+@COUNT_OPTION
+def list_cmd(bib_file: str, as_json: bool, fields: str | None, count: bool) -> None:
+    """List every entry of BIB_FILE.
+
+    A large library gives a lot of output: to find something, use search.
+    """
     selected = _parse_fields(fields)
-    entries = _load(bib_file)
-    if as_json:
-        _print_json([entry_to_dict(e, selected) for e in entries])
-    else:
-        _print_table(entries)
+    _print_entries(_load(bib_file), selected, as_json, count)
 
 
 @click.command("search")
@@ -173,36 +235,58 @@ def list_cmd(bib_file: str, as_json: bool, fields: str | None) -> None:
 @JSON_OPTION
 @FIELDS_OPTION
 @click.option("--limit", type=click.IntRange(min=1), help="Print at most N entries.")
+@COUNT_OPTION
 def search_cmd(
-    bib_file: str, query: str, as_json: bool, fields: str | None, limit: int | None
+    bib_file: str,
+    query: str,
+    as_json: bool,
+    fields: str | None,
+    limit: int | None,
+    count: bool,
 ) -> None:
     """Find entries of BIB_FILE matching QUERY.
 
     QUERY uses the TUI's search syntax: plain words match title, author,
     keywords and cite key; prefixes pick one field (t: title, a: author,
-    j: journal, k: keywords, y: year, c: cite key, r: read state,
-    pr: priority, rt: rating); AND, OR, NOT and parentheses combine terms.
+    j: journal, ab: abstract, k: keywords, y: year, c: cite key, r: read
+    state, pr: priority, rt: rating); AND, OR, NOT and parentheses combine
+    terms. An unknown prefix is an error (exit status 2).
 
     \b
     Examples:
       bibtui search refs.bib 'k:firn y:2015-'
+      bibtui search refs.bib '(t:dust OR ab:dust) greenland' --count
       bibtui search refs.bib 'a:(smith OR jones) NOT r:read' --json
     """
-    from bibtui.bib.search import QueryError, compile_query
+    from bibtui.bib.search import (
+        FIELD_PREFIXES,
+        QueryError,
+        compile_query,
+        unknown_prefixes,
+    )
 
     selected = _parse_fields(fields)
+    unknown = unknown_prefixes(query)
+    if unknown:
+        # The first, short prefix of each field: t:, a:, j:, ab:, …
+        shortest = {}
+        for prefix, field in FIELD_PREFIXES.items():
+            shortest.setdefault(field, prefix)
+        known = " ".join(f"{p}:" for p in shortest.values())
+        names = ", ".join(f"{p}:" for p in unknown)
+        raise CliError(
+            f"unknown field prefix {names} (known: {known}); quote the term "
+            "to search for it as text",
+            EXIT_USAGE,
+        )
     try:
         matcher = compile_query(query)
     except QueryError as e:
-        click.echo(f"error: invalid query: {e}", err=True)
-        sys.exit(EXIT_USAGE)
+        raise CliError(f"invalid query: {e}", EXIT_USAGE) from None
     found = [e for e in _load(bib_file) if matcher(e)]
-    if limit is not None:
+    if limit is not None and not count:
         found = found[:limit]
-    if as_json:
-        _print_json([entry_to_dict(e, selected) for e in found])
-    else:
-        _print_table(found)
+    _print_entries(found, selected, as_json, count)
 
 
 @click.command("show")
@@ -244,7 +328,8 @@ def show_cmd(bib_file: str, keys: tuple[str, ...], as_json: bool, bibtex: bool) 
                 click.echo(f"{name}: {value}")
 
     if missing:
-        click.echo(f"error: no entry with key {', '.join(missing)}", err=True)
+        # Not a CliError: with --json, stdout already holds the entries found.
+        click.echo(f"error: {_missing_keys_message(missing, by_key)}", err=True)
         sys.exit(EXIT_NOT_FOUND)
 
 
@@ -350,7 +435,7 @@ def tag_cmd(
     by_key = {e.key: e for e in entries}
     missing = [k for k in keys if k not in by_key]
     if missing:
-        _fail(EXIT_NOT_FOUND, f"no entry with key {', '.join(missing)}")
+        _fail(EXIT_NOT_FOUND, _missing_keys_message(missing, by_key))
     targets = [by_key[k] for k in dict.fromkeys(keys)]
     changed = {e.key for e in targets if tag_entry(e, to_add, to_remove)}
     _write(entries, bib_file, dry_run, bool(changed))
@@ -433,8 +518,12 @@ def add_cmd(
     entries = _load(bib_file)
     existing = _find_existing(entry, entries)
     if existing is not None:
-        _report_duplicate(existing, as_json)
-        sys.exit(EXIT_DUPLICATE)
+        raise CliError(
+            f"already in the library as {existing.key}",
+            EXIT_DUPLICATE,
+            status="duplicate",
+            key=existing.key,
+        )
 
     from bibtui.bib.library import prepare_import
 
@@ -495,6 +584,9 @@ def import_pdf_cmd(
     from bibtui.bib.library import prepare_import
     from bibtui.pdf.import_scan import ImportStatus, entry_identity_keys, process_pdf
 
+    # pypdf logs its own warnings about damaged files ("invalid pdf header");
+    # each file's status already says what went wrong.
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
     base_dir = _pdf_dir(pdf_dir, required=not dry_run)
     entries = _load(bib_file)
     existing: dict[str, BibEntry] = {}
@@ -564,8 +656,7 @@ def import_pdf_cmd(
 
 
 def _fail(code: int, message: str) -> NoReturn:
-    click.echo(f"error: {message}", err=True)
-    sys.exit(code)
+    raise CliError(message, code)
 
 
 def _dry_run_note(dry_run: bool) -> None:
@@ -625,7 +716,7 @@ def _link_pdf(src: Path, entry: BibEntry, base_dir: str, dry_run: bool) -> None:
     try:
         dest = add_pdf(src, entry, base_dir)
     except FetchError as e:
-        raise click.ClickException(str(e)) from None
+        raise CliError(str(e), EXIT_FAILED) from None
     entry.file = format_jabref_path(str(dest), base_dir)
 
 
@@ -662,13 +753,6 @@ def _find_existing(entry: BibEntry, entries: list[BibEntry]) -> BibEntry | None:
     return next(
         (e for e in entries if wanted.intersection(entry_identity_keys(e))), None
     )
-
-
-def _report_duplicate(existing: BibEntry, as_json: bool) -> None:
-    message = f"already in the library as {existing.key}"
-    if as_json:
-        _print_json({"status": "duplicate", "key": existing.key, "message": message})
-    click.echo(f"error: {message}", err=True)
 
 
 COMMANDS = (

@@ -44,10 +44,14 @@ file, such as `AGENTS.md`, or point the agent at it.
 | Command | What it prints |
 | ------- | -------------- |
 | `bibtui list FILE` | Every entry: cite key, year, first author, title. |
-| `bibtui search FILE QUERY` | Entries matching `QUERY`, in the [search syntax](search.md) of the TUI. `--limit N` stops after N. |
+| `bibtui search FILE QUERY` | Entries matching `QUERY`, in the [search syntax](search.md) of the TUI. `ab:` searches abstracts. `--limit N` stops after N. An unknown prefix such as `abstrct:` is an error rather than a search for that text. |
 | `bibtui show FILE KEY...` | All fields of the given entries. `--bibtex` prints the BibTeX source. |
 | `bibtui keywords FILE` | Each keyword with the number of entries using it. |
 | `bibtui open [FILE]` | Opens the TUI; the same as `bibtui [FILE]`. |
+
+`list` and `search` take `--count` to print only the number of entries. Check
+it before printing a large result: a library of 1500 entries with abstracts is
+far more than an AI agent should read at once.
 
 ## Adding entries
 
@@ -130,6 +134,10 @@ The fields are `key`, `type`, `title` (as stored, with LaTeX), `title_plain`
 list), `abstract`, `rating`, `read_state`, `priority` and `file`. `show --json`
 prints all of them, plus `other` with the remaining BibTeX fields (`pages`,
 `volume`, …). The commands that write print `dry_run` and what changed.
+
+With `--json`, an error is also printed on stdout, so a program always gets
+JSON: `{"status": "error", "message": "…", "exit_code": 3}`. A work already in
+the library has `"status": "duplicate"` and its `key`.
 
 ## Errors and exit codes
 

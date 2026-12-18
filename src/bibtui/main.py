@@ -1,7 +1,9 @@
+import json
+
 import click
 
 from bibtui import __version__
-from bibtui.cli import COMMANDS
+from bibtui.cli import COMMANDS, error_json
 
 
 class _DefaultToOpen(click.Group):
@@ -14,7 +16,22 @@ class _DefaultToOpen(click.Group):
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         if not args or (args[0] not in self.commands and not args[0].startswith("-")):
             args = ["open", *args]
+        ctx.meta["bibtui.json"] = "--json" in args
         return super().parse_args(ctx, args)
+
+    def invoke(self, ctx: click.Context):
+        """With ``--json``, report errors on stdout as JSON too.
+
+        Click prints them on stderr only, so a program reading stdout would
+        get nothing; usage errors (a bad option, a missing file) are caught
+        here as well as the commands' own.
+        """
+        try:
+            return super().invoke(ctx)
+        except click.ClickException as e:
+            if ctx.meta.get("bibtui.json"):
+                click.echo(json.dumps(error_json(e), ensure_ascii=False))
+            raise
 
 
 @click.group(cls=_DefaultToOpen)
