@@ -18,6 +18,24 @@ def _setup(tmp_path: Path, monkeypatch, recent: list[str]) -> None:
     )
 
 
+async def _picker_ready(app, pilot) -> FilePickerModal:
+    """Wait until the picker is shown and its recent list is filled.
+
+    The picker is pushed after the first refresh, and its ``on_mount`` awaits
+    filling the list before it selects the first item, so a single pause is
+    not always enough on a slow machine (CI).
+    """
+    for _ in range(100):
+        await pilot.pause()
+        screen = app.screen
+        if isinstance(screen, FilePickerModal):
+            lists = screen.query("#fp-recent-list")
+            if not lists or lists.first(ListView).index is not None:
+                return screen
+        await pilot.pause(0.02)
+    raise AssertionError("file picker did not become ready")
+
+
 def _bib(tmp_path: Path, name: str) -> str:
     path = tmp_path / name
     path.write_text("@article{K1, title={T}}\n", encoding="utf-8")
@@ -31,11 +49,10 @@ async def test_most_recent_file_is_preselected_and_focused(
     _setup(tmp_path, monkeypatch, [latest, older])
     app = BibTuiApp(None)
     async with app.run_test(size=(110, 40)) as pilot:
-        await pilot.pause()
-        assert isinstance(app.screen, FilePickerModal)
-        recent = app.screen.query_one("#fp-recent-list", ListView)
+        screen = await _picker_ready(app, pilot)
+        recent = screen.query_one("#fp-recent-list", ListView)
         assert recent.index == 0
-        assert app.screen.focused is recent
+        assert screen.focused is recent
 
 
 async def test_enter_reopens_the_last_used_file(tmp_path, monkeypatch) -> None:
@@ -43,7 +60,7 @@ async def test_enter_reopens_the_last_used_file(tmp_path, monkeypatch) -> None:
     _setup(tmp_path, monkeypatch, [latest, older])
     app = BibTuiApp(None)
     async with app.run_test(size=(110, 40)) as pilot:
-        await pilot.pause()
+        await _picker_ready(app, pilot)
         await pilot.press("enter")
         await pilot.pause()
         assert app._bib_path == latest
@@ -56,7 +73,7 @@ async def test_missing_recent_files_are_skipped_when_preselecting(
     _setup(tmp_path, monkeypatch, [str(tmp_path / "deleted.bib"), older])
     app = BibTuiApp(None)
     async with app.run_test(size=(110, 40)) as pilot:
-        await pilot.pause()
+        await _picker_ready(app, pilot)
         await pilot.press("enter")
         await pilot.pause()
         assert app._bib_path == older
@@ -66,6 +83,5 @@ async def test_no_recent_files_still_opens_the_picker(tmp_path, monkeypatch) -> 
     _setup(tmp_path, monkeypatch, [])
     app = BibTuiApp(None)
     async with app.run_test(size=(110, 40)) as pilot:
-        await pilot.pause()
-        assert isinstance(app.screen, FilePickerModal)
-        assert not app.screen.query("#fp-recent-list")
+        screen = await _picker_ready(app, pilot)
+        assert not screen.query("#fp-recent-list")
