@@ -1,6 +1,6 @@
 ---
 name: bibtui
-description: Search, add to and tag a BibTeX (.bib) library with the bibtui command line. Use when the user asks which papers about a topic are in a .bib file, wants to add references by DOI, arXiv id, ISBN or BibTeX, wants to add or import PDFs into their bibliography, or wants to tag, rename, merge or clean up keywords in a .bib file. Prefer this over editing the .bib file by hand.
+description: Search, add to, complete and tag a BibTeX (.bib) library with the bibtui command line. Use when the user asks which papers about a topic are in a .bib file, wants to add references by DOI, arXiv id, ISBN or BibTeX, wants to add or import PDFs into their bibliography, wants missing abstracts or other fields filled in or an entry corrected, or wants to tag, rename, merge or clean up keywords in a .bib file. Prefer this over editing the .bib file by hand.
 ---
 
 # bibtui
@@ -53,6 +53,37 @@ To answer "what is related to X":
    --limit 50`, or `show KEY… --json` for a few.
 4. Judge relevance yourself, group the results by subtopic, and cite them by
    cite key. A keyword or word match alone doesn't make a paper relevant.
+
+Candidates without an abstract are hard to judge. Offer to fill them in (see
+below), then search again.
+
+## Filling in and correcting entries
+
+```bash
+bibtui fill refs.bib Smith2020 Jones2015 --fields abstract --dry-run --json
+bibtui fill refs.bib --query 'k:albedo' --fields abstract,year,pages --json
+bibtui set refs.bib Smith2020 year=2021 doi=10.5194/tc-15-1-2021 --json
+printf '%s' "$ABSTRACT" | bibtui set refs.bib Smith2020 --stdin abstract --json
+```
+
+`fill` fetches fields an entry lacks from its DOI and never overwrites a
+value. Fields: abstract, title, author, year, journal, volume, number, pages,
+publisher, url, or `all`. Without keys it covers the whole library (or
+`--query`) and looks up one DOI after another, so prefer keys or a query on a
+big library. Statuses: `filled`, `nothing_found`, `complete`, `no_doi`,
+`not_found` (unknown DOI), `failed` (network); exit 1 for the last two.
+
+- `no_doi` or `not_found`: the doi field may be missing or wrong (an ISSN, a
+  typo). Find the real DOI (search the web for the title), fix it with
+  `set KEY doi=…`, then `fill` again.
+- `nothing_found`: no source has the field. Don't write an abstract yourself;
+  only `set` one the user gave you or that you copied from the publisher.
+
+`set` stores values as written (BibTeX; `field=` removes a field, `type=`
+changes the entry type). `read_state` (to-read, skimmed, read), `priority`
+(high, medium, low, unset) and `rating` (0-5) are checked. It can't change the
+cite key; use `tag` for keywords. Use `--stdin FIELD` for long or quote-heavy
+text.
 
 ## Adding references
 
@@ -120,7 +151,7 @@ them all to one `tag` call.
 | Code | Meaning |
 | ---- | ------- |
 | 0 | Success. An empty search result is also a success. |
-| 1 | `import-pdf`: some PDFs were not imported (see their status). |
+| 1 | `import-pdf`: some PDFs were not imported; `fill`: an unknown DOI or failed lookup (see their status). |
 | 2 | Bad usage: wrong option, invalid query, missing file, no PDF directory. |
 | 3 | Not found: an unknown cite key (`tag` then changes nothing), or an unknown DOI, arXiv id or ISBN. |
 | 4 | Already in the library. |
