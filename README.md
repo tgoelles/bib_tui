@@ -47,6 +47,10 @@ uv tool install bibtui
 - **Collaborate with Git** — your library is plain text, so a research group can
   share and review it like code.
   [Learn how →](https://tgoelles.github.io/bib_tui/collaboration/)
+- **Script it, or let an AI agent do it** — `bibtui search`, `show`, `list`
+  and `keywords` work from the shell with JSON output, so tools like Claude
+  Code can answer "which papers about X are in my library?".
+  [Learn how →](https://tgoelles.github.io/bib_tui/guide/cli/)
 - **Run anywhere** — laptop, SSH, or an HPC cluster. Full Textual theming,
   keyboard and mouse.
 
@@ -58,6 +62,7 @@ uv tool install bibtui
 | [Getting started](https://tgoelles.github.io/bib_tui/getting-started/) | The everyday workflow |
 | [Searching your library](https://tgoelles.github.io/bib_tui/guide/search/) | Field prefixes and sorting |
 | [Fetching PDFs](https://tgoelles.github.io/bib_tui/guide/pdfs/) | Automatic open-access downloads |
+| [Command line & AI agents](https://tgoelles.github.io/bib_tui/guide/cli/) | Commands and JSON output for scripts and agents |
 | [Working as a team](https://tgoelles.github.io/bib_tui/collaboration/) | Share a library with Git |
 | [Configuration](https://tgoelles.github.io/bib_tui/configuration/) | Settings, themes, CSL styles |
 
