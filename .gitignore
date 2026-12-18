@@ -19,3 +19,6 @@ docs/pictures/.comments/*
 
 # MkDocs build output
 site/
+
+# Scratch library for `just cli`
+.cli-sandbox/
