@@ -707,7 +707,9 @@ def test_fill_lists_no_doi_and_complete_only_for_named_keys(bib, no_pause) -> No
         named = json.loads(
             _fill(bib, "Jones2015", "Lee2010", "--fields", "pages", "--json").stdout
         )
-        everything = json.loads(_fill(bib, "--fields", "abstract", "--json").stdout)
+        everything = json.loads(
+            _fill(bib, "--all", "--fields", "abstract", "--json").stdout
+        )
     assert [(r["key"], r["status"]) for r in named["results"]] == [
         ("Jones2015", "no_doi"),
         ("Lee2010", "no_doi"),
@@ -770,7 +772,7 @@ def test_fill_all_and_escaping(tmp_path, no_pause) -> None:
     path.write_text("@article{A, doi={10.1000/a}}\n", encoding="utf-8")
     fetched = _meta(journal="Ice & Snow", volume="3", pages="1--9", abstract="X.")
     with patch("bibtui.bib.doi.fetch_by_doi", return_value=fetched):
-        result = _fill(str(path), "--fields", "all", "--json")
+        result = _fill(str(path), "--all", "--fields", "all", "--json")
     filled = json.loads(result.stdout)["results"][0]["fields"]
     assert set(filled) == {"abstract", "title", "year", "journal", "volume", "pages"}
     entry = _entry(str(path), "A")
@@ -780,7 +782,7 @@ def test_fill_all_and_escaping(tmp_path, no_pause) -> None:
 
 @pytest.mark.parametrize("fields", ["doi", "keywords,abstract", ""])
 def test_fill_rejects_other_fields(bib, fields: str) -> None:
-    assert _fill(bib, "--fields", fields).exit_code == 2
+    assert _fill(bib, "--all", "--fields", fields).exit_code == 2
 
 
 def test_fill_unknown_key(bib) -> None:
@@ -887,3 +889,39 @@ def test_set_keeps_the_rest_of_the_file(bib) -> None:
     assert '@string{jgr = "J. Geophys. Res."}' in text
     assert "journal = jgr" in text
     assert "pages = {1--10}" in text
+
+
+def test_fill_needs_keys_query_or_all(bib) -> None:
+    """An empty key list (a search that found nothing) must not mean the
+    whole library."""
+    with patch("bibtui.bib.doi.fetch_by_doi") as fetch:
+        result = _fill(bib, "--fields", "abstract", "--json")
+        both = _fill(bib, "Smith2020", "--all", "--fields", "abstract")
+    fetch.assert_not_called()
+    assert result.exit_code == 2
+    assert "--all" in json.loads(result.stdout)["message"]
+    assert both.exit_code == 2
+
+
+def test_fill_query_finds_entries_without_the_field(bib, no_pause) -> None:
+    with patch(
+        "bibtui.bib.doi.fetch_by_doi", return_value=_meta(abstract="A.")
+    ) as fetch:
+        data = json.loads(
+            _fill(bib, "--query", "NOT ab:*", "--fields", "abstract", "--json").stdout
+        )
+    fetch.assert_called_once_with("10.1000/firn")
+    assert data["summary"]["filled"] == 1
+
+
+def test_fill_shows_progress_on_stderr(tmp_path, no_pause) -> None:
+    path = tmp_path / "two.bib"
+    path.write_text(
+        "@article{A, doi={10.1000/a}}\n\n@article{B, doi={10.1000/b}}\n",
+        encoding="utf-8",
+    )
+    with patch("bibtui.bib.doi.fetch_by_doi", return_value=_meta(abstract="A.")):
+        result = _fill(str(path), "--all", "--fields", "abstract", "--json")
+    assert "[1/2] A" in result.stderr
+    assert "[2/2] B" in result.stderr
+    json.loads(result.stdout)  # stdout stays pure JSON

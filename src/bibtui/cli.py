@@ -670,6 +670,12 @@ def import_pdf_cmd(
     "volume, number, pages, publisher, url.",
 )
 @click.option("--query", help="Only entries matching this search query.")
+@click.option(
+    "--all",
+    "fill_all",
+    is_flag=True,
+    help="Every entry in the file (needed when no KEYS or --query are given).",
+)
 @DRY_RUN_OPTION
 @JSON_OPTION
 def fill_cmd(
@@ -677,6 +683,7 @@ def fill_cmd(
     keys: tuple[str, ...],
     fill_fields: str,
     query: str | None,
+    fill_all: bool,
     dry_run: bool,
     as_json: bool,
 ) -> None:
@@ -684,8 +691,9 @@ def fill_cmd(
 
     Looks up each entry's DOI (CrossRef or doi.org; abstracts also from
     OpenAlex) and copies the requested fields the entry doesn't have yet.
-    A field that already has a value is never changed. Without KEYS, every
-    entry (or every one matching --query) that lacks a field is looked up.
+    A field that already has a value is never changed. Give KEYS, --query
+    or --all; each entry that lacks one of the fields is looked up, one
+    after another, with progress on stderr.
 
     Statuses: filled, nothing_found (no source had it), no_doi, not_found
     (the DOI is unknown), failed (network). Exit status 1 if any lookup
@@ -695,7 +703,7 @@ def fill_cmd(
     Examples:
       bibtui fill refs.bib Smith2020 Jones2015 --fields abstract
       bibtui fill refs.bib --query 'k:albedo' --fields abstract,pages --dry-run
-      bibtui fill refs.bib --fields all --json
+      bibtui fill refs.bib --all --fields all --json
     """
     from bibtui.bib.library import FILLABLE_FIELDS
 
@@ -709,6 +717,14 @@ def fill_cmd(
             f"{', '.join(FILLABLE_FIELDS)} or all",
             param_hint="--fields",
         )
+    if not (keys or query or fill_all):
+        # An empty key list from a failed search must not mean the whole
+        # library: that is minutes of lookups nobody asked for.
+        raise click.UsageError(
+            "give cite keys, --query QUERY, or --all for every entry"
+        )
+    if keys and fill_all:
+        raise click.UsageError("give cite keys or --all, not both")
     matcher = _compile_query(query) if query else None
     entries = _load(bib_file)
     by_key = {e.key: e for e in entries}
@@ -759,6 +775,7 @@ def _fill_entries(
     )
     results: list[dict] = []
     looked_up = 0
+    to_look_up = sum(1 for e in targets if missing_fields(e, names) and fillable_doi(e))
     for entry in targets:
         need = missing_fields(entry, names)
         doi = fillable_doi(entry)
@@ -771,6 +788,8 @@ def _fill_entries(
         if looked_up:
             time.sleep(_LOOKUP_PAUSE_SECONDS)
         looked_up += 1
+        if to_look_up > 1:
+            click.echo(f"[{looked_up}/{to_look_up}] {entry.key}", err=True)
         result: dict = {"key": entry.key, "doi": doi}
         try:
             fetched = fetch_by_doi(doi)

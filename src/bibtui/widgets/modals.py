@@ -98,7 +98,7 @@ def _report_row_text(app, ok: bool, body: str) -> Text:
 
 
 def _import_button_label(n: int) -> str:
-    """"Import N Entries" button label, shared by both import-review modals."""
+    """ "Import N Entries" button label, shared by both import-review modals."""
     if not n:
         return "Import"
     return f"Import {n} {'Entry' if n == 1 else 'Entries'}"
@@ -1086,9 +1086,7 @@ class _EntryFormModal(_BaseModal[BibEntry | None]):
             )
             return
         if result.warnings:
-            self.app.notify(
-                "\n".join(result.warnings), severity="warning", timeout=6
-            )
+            self.app.notify("\n".join(result.warnings), severity="warning", timeout=6)
         self.dismiss(result.entry)
 
     def action_save(self) -> None:
@@ -1597,7 +1595,9 @@ class ColumnConfigModal(_BaseModal["list[str] | None"]):
         sl = self.query_one("#col-list", SelectionList)
         sl.clear_options()
         for key in self._order:
-            sl.add_option(Selection(self._names.get(key, key), key, key in self._active))
+            sl.add_option(
+                Selection(self._names.get(key, key), key, key in self._active)
+            )
         if self._order:
             sl.highlighted = max(0, min(highlight, len(self._order) - 1))
 
@@ -1846,6 +1846,7 @@ _HELP_PARTS = [
                     ("ice*", "Words starting with ice: iceberg, icefield"),
                     ("*berg", "Words ending in berg: iceberg"),
                     ('"sea ice"', "The phrase, also sea-ice"),
+                    ("NOT ab:*", "Entries without an abstract (* alone: not empty)"),
                     (None, "c: and u: match any part: c:oell, u:arxiv."),
                 ],
             ),
@@ -2224,7 +2225,13 @@ class PdfActionsModal(_BaseModal["str | None"]):
             {"found"},
         ),
         ("copy_path", "p", "Copy PDF Path", "Copy the file's path as text", {"found"}),
-        ("delete", "d", "Delete PDF", "Remove the file and unlink it", {"found", "missing"}),
+        (
+            "delete",
+            "d",
+            "Delete PDF",
+            "Remove the file and unlink it",
+            {"found", "missing"},
+        ),
     ]
 
     BINDINGS = [
@@ -2493,7 +2500,9 @@ class FilterPresetModal(_BaseModal["str | None"]):
         preset = self._store.presets[index - 1]
         num = str(index) if index <= 9 else " "
         marker = "●" if preset.name.lower() == active else " "
-        return f"[bold]{num}[/bold] · {marker} {preset.name}  [dim]— {preset.query}[/dim]"
+        return (
+            f"[bold]{num}[/bold] · {marker} {preset.name}  [dim]— {preset.query}[/dim]"
+        )
 
     def _rebuild_list(self, highlight_name: str | None = None) -> None:
         lv = self.query_one(ListView)
@@ -2552,9 +2561,16 @@ class FilterPresetModal(_BaseModal["str | None"]):
         self.dismiss(None)
 
     def action_save_current(self) -> None:
-        active_preset = self._store.find(self._store.active) if self._store.active else None
+        active_preset = (
+            self._store.find(self._store.active) if self._store.active else None
+        )
         parts = [
-            p for p in (active_preset.query if active_preset else "", self._current_search) if p
+            p
+            for p in (
+                active_preset.query if active_preset else "",
+                self._current_search,
+            )
+            if p
         ]
         prefill_query = " ".join(parts)
         self.app.push_screen(
@@ -2578,7 +2594,9 @@ class FilterPresetModal(_BaseModal["str | None"]):
             return
         self._commit_save_current(True, name, query)
 
-    def _commit_save_current(self, confirmed: bool | None, name: str, query: str) -> None:
+    def _commit_save_current(
+        self, confirmed: bool | None, name: str, query: str
+    ) -> None:
         if not confirmed:
             return
         self._store.upsert(FilterPreset(name=name, query=query))
@@ -2609,7 +2627,9 @@ class FilterPresetModal(_BaseModal["str | None"]):
             )
             self.app.push_screen(
                 ConfirmModal(msg),
-                lambda confirmed: self._commit_edit(confirmed, old_name, new_name, query),
+                lambda confirmed: self._commit_edit(
+                    confirmed, old_name, new_name, query
+                ),
             )
             return
         self._commit_edit(True, old_name, new_name, query)
@@ -3315,7 +3335,9 @@ class PdfImportPickerModal(_BaseModal["list[str] | None"]):
             self._rebuild_list()
             return
 
-        error.update("No matching file or folder — refine the filter or pick from the list.")
+        error.update(
+            "No matching file or folder — refine the filter or pick from the list."
+        )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn-cancel":
@@ -3427,7 +3449,9 @@ class PdfImportReviewModal(_BaseModal["dict | None"]):
                 id="import-nav-hint",
             )
             with Horizontal(classes="modal-buttons"):
-                yield Button("Import", variant="primary", id="btn-import", disabled=True)
+                yield Button(
+                    "Import", variant="primary", id="btn-import", disabled=True
+                )
                 yield Button("Cancel", id="btn-cancel")
 
     def on_mount(self) -> None:
@@ -3458,7 +3482,10 @@ class PdfImportReviewModal(_BaseModal["dict | None"]):
             ):
                 seen_in_batch.update(entry_identity_keys(row.entry))
             rows.append(row)
-            hit_network = row.status in (ImportStatus.MATCHED, ImportStatus.LOOKUP_FAILED)
+            hit_network = row.status in (
+                ImportStatus.MATCHED,
+                ImportStatus.LOOKUP_FAILED,
+            )
             if hit_network and index < total and not self._cancel_requested:
                 time.sleep(self._CROSSREF_PAUSE_SECONDS)
         self.app.call_from_thread(self._on_scan_done, rows)
@@ -3470,7 +3497,9 @@ class PdfImportReviewModal(_BaseModal["dict | None"]):
         from bibtui.pdf.import_scan import ImportStatus
 
         return [
-            r for r in self._rows if r.status in (ImportStatus.MATCHED, ImportStatus.LINK_EXISTING)
+            r
+            for r in self._rows
+            if r.status in (ImportStatus.MATCHED, ImportStatus.LINK_EXISTING)
         ]
 
     def _row_text(self, row) -> Text:
@@ -3665,7 +3694,9 @@ class BibFileImportReviewModal(_BaseModal["list[BibEntry] | None"]):
             reason: str | None = None
             if normalized:
                 if normalized in existing_by_doi:
-                    reason = f"Already in library as '{existing_by_doi[normalized].key}'"
+                    reason = (
+                        f"Already in library as '{existing_by_doi[normalized].key}'"
+                    )
                 elif normalized in seen_in_batch:
                     reason = "Duplicate of another entry in this file"
             if reason is None:

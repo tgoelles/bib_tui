@@ -487,3 +487,28 @@ def test_unknown_prefixes(query: str, unknown: list[str]) -> None:
     from bibtui.bib.search import unknown_prefixes
 
     assert unknown_prefixes(query) == unknown
+
+
+@pytest.mark.parametrize(
+    ("query", "with_abstract", "without_abstract"),
+    [
+        ("ab:*", True, False),
+        ("ab:**", True, False),
+        ("NOT ab:*", False, True),
+        ("k:* NOT ab:*", False, True),
+    ],
+)
+def test_star_alone_means_the_field_is_not_empty(
+    query: str, with_abstract: bool, without_abstract: bool
+) -> None:
+    has = _entry(abstract="Dust darkens ice.", keywords="dust")
+    lacks = _entry(abstract="  ", keywords="dust")  # blank counts as empty
+    assert matches_query(has, query) is with_abstract
+    assert matches_query(lacks, query) is without_abstract
+
+
+def test_star_alone_in_journal_and_plain() -> None:
+    e = _entry(title="Firn", journal="")
+    assert not matches_query(e, "j:*")
+    assert matches_query(e, "NOT j:*")
+    assert matches_query(e, "*")  # a plain star: any of the searched fields

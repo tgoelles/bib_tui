@@ -107,7 +107,8 @@ as the setting if you also use the TUI.
 ```bash
 bibtui fill refs.bib Smith2020 Jones2015 --fields abstract
 bibtui fill refs.bib --query 'k:albedo' --fields abstract,pages --dry-run
-bibtui fill refs.bib --fields all
+bibtui fill refs.bib --query 'NOT ab:*' --fields abstract   # every entry without one
+bibtui fill refs.bib --all --fields all
 ```
 
 `fill` looks up each entry's DOI and copies the fields it is missing: the
@@ -115,9 +116,11 @@ abstract, title, author, year, journal, volume, number, pages, publisher or
 URL (`all` means every one of them). A field that already has a value is never
 changed. Abstracts come from CrossRef or, when the publisher didn't deposit
 one there, from [OpenAlex](https://openalex.org); they are stored as plain
-text. Without cite keys `fill` goes through every entry (or every one matching
-`--query`) that lacks one of the fields, and lists only the ones it looked up.
-Each gets a status:
+text. Give cite keys, `--query`, or `--all` for every entry; without any of
+them `fill` refuses to run, so an empty list of keys never means the whole
+library. With `--query` or `--all` it looks up only the entries that lack one
+of the fields, shows its progress on stderr, and lists only the entries it
+looked up. Each gets a status:
 
 | Status | Meaning |
 | ------ | ------- |

@@ -232,6 +232,7 @@ def _rating_matches(rating: int, value: str) -> bool:
 # A term splits into words (word characters and "*" wildcards) and the
 # punctuation or spaces between them.
 _TERM_PARTS = re.compile(r"([^\w*]+)")
+_ANY_WORD = re.compile(r"\w")
 
 
 def _glob_regex(word: str) -> str:
@@ -279,8 +280,12 @@ def _word_matcher(value: str, *, digit_edges: bool = False) -> Callable[[str], b
       doesn't find "price2020".
 
     A value with no word characters at all (``#``, ``--``) is matched as a
-    plain substring.
+    plain substring. A value that is only stars (``*``) matches any text with
+    a word in it, so ``ab:*`` finds entries that have an abstract and
+    ``NOT ab:*`` those that don't.
     """
+    if value and not value.strip("*"):
+        return lambda text: _ANY_WORD.search(text) is not None
     if not re.search(r"[\w*]", value):
         return lambda text: value in text
     # Words at even indices, separators at odd ones; an empty first or last
