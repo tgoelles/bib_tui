@@ -1829,6 +1829,7 @@ _HELP_PARTS = [
                     ("a: / author:", "Filter by author"),
                     ("t: / title:", "Filter by title"),
                     ("j: / journal:", "Filter by journal"),
+                    ("ab: / abstract:", "Filter by abstract"),
                     ("k: / kw:", "Filter by keyword"),
                     ("y: / year:", "Filter by year, range or comparison"),
                     ("u: / url:", "Filter by URL"),

@@ -524,3 +524,119 @@ def test_import_pdf_without_pdf_dir_is_usage_error(bib, tmp_path) -> None:
         result = run("import-pdf", bib, pdf)
     assert result.exit_code == 2
     process.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# For agents: counting, unknown prefixes, JSON errors, key hints
+# ---------------------------------------------------------------------------
+
+
+def test_search_abstract_prefix(bib) -> None:
+    data = json.loads(run("search", bib, "ab:abstract", "--json").output)
+    assert [e["key"] for e in data] == ["Jones2015"]
+
+
+def test_unknown_prefix_is_an_error(bib) -> None:
+    result = run("search", bib, "abstrct:long")
+    assert result.exit_code == 2
+    assert "unknown field prefix abstrct:" in result.stderr
+    assert "ab:" in result.stderr  # lists what exists
+
+
+def test_quoted_colon_is_not_a_prefix(bib) -> None:
+    assert run("search", bib, '"abstrct:long"').exit_code == 0
+
+
+@pytest.mark.parametrize("command", ["list", "search"])
+def test_count(bib, command: str) -> None:
+    args = [command, bib] + (["greenland"] if command == "search" else [])
+    expected = 2 if command == "search" else 3
+    assert run(*args, "--count").output.strip() == str(expected)
+    assert json.loads(run(*args, "--count", "--json").output) == {"count": expected}
+
+
+def test_count_ignores_limit(bib) -> None:
+    out = run("search", bib, "greenland", "--count", "--limit", "1").output
+    assert out.strip() == "2"
+
+
+@pytest.mark.parametrize(
+    ("args", "code", "message"),
+    [
+        (["search", "BIB", "OR OR"], 2, "invalid query"),
+        (["search", "BIB", "nope:x"], 2, "unknown field prefix"),
+        (["list", "BIB", "--fields", "titel"], 2, "titel"),
+        (["list", "missing.bib"], 2, "does not exist"),
+        (["tag", "BIB", "Nope", "--add", "x"], 3, "no entry with key Nope"),
+        (["keywords", "BIB", "--dry-run"], 2, "--dry-run needs"),
+    ],
+)
+def test_errors_are_json_on_stdout_with_json(bib, args, code, message) -> None:
+    args = [bib if a == "BIB" else a for a in args]
+    result = run(*args, "--json")
+    assert result.exit_code == code
+    data = json.loads(result.stdout)
+    assert data["status"] == "error"
+    assert data["exit_code"] == code
+    assert message in data["message"]
+    assert message in result.stderr
+
+
+def test_errors_without_json_leave_stdout_empty(bib) -> None:
+    result = run("tag", bib, "Nope", "--add", "x")
+    assert result.exit_code == 3
+    assert result.stdout == ""
+
+
+def test_add_errors_are_json(bib) -> None:
+    with patch(
+        "bibtui.bib.doi.fetch_by_doi", side_effect=LookupError("DOI not found: x")
+    ):
+        result = run("add", bib, "--doi", "x", "--json")
+    assert result.exit_code == 3
+    assert json.loads(result.stdout) == {
+        "status": "error",
+        "message": "DOI not found: x",
+        "exit_code": 3,
+    }
+
+
+def test_duplicate_json_keeps_status_and_key(bib) -> None:
+    with patch(
+        "bibtui.bib.doi.fetch_by_doi", return_value=_fetched(doi="10.1000/firn")
+    ):
+        result = run("add", bib, "--doi", "10.1000/firn", "--json")
+    assert result.exit_code == 4
+    data = json.loads(result.stdout)
+    assert data["status"] == "duplicate"
+    assert data["key"] == "Smith2020"
+    assert data["exit_code"] == 4
+
+
+@pytest.mark.parametrize("command", ["tag", "show"])
+def test_wrong_case_key_gets_a_hint(bib, command: str) -> None:
+    args = [command, bib, "smith2020"] + (["--add", "x"] if command == "tag" else [])
+    result = run(*args)
+    assert result.exit_code == 3
+    assert "did you mean Smith2020?" in result.stderr
+
+
+def test_import_pdf_silences_pypdf_warnings(bib, tmp_path) -> None:
+    """pypdf logs warnings about damaged files that look like bibtui errors.
+
+    Run in a subprocess: under pytest, its logging plugin would swallow them.
+    """
+    broken = tmp_path / "broken.pdf"
+    broken.write_text("this is not a pdf")
+    code = (
+        "import sys\n"
+        "from bibtui.main import main\n"
+        f"sys.argv = ['bibtui', 'import-pdf', {bib!r}, {str(broken)!r}, "
+        "'--dry-run', '--json']\n"
+        "main()\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.returncode == 1
+    [row] = json.loads(out.stdout)["results"]
+    assert row["status"] == "no_identifier"
+    assert out.stderr == ""

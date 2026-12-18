@@ -445,3 +445,45 @@ def test_wildcards_are_fast_and_exact(query: str, title: str, matches: bool) -> 
 
 def test_plain_wildcard_matches_cite_key() -> None:
     assert matches_query(_entry(key="Iceberg2020", title="Melt"), "ice*")
+
+
+# ---------------------------------------------------------------------------
+# ab: / abstract: (#92 — agents answering "what is related to X")
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("prefix", ["ab", "abs", "abstract", "AB"])
+def test_abstract_prefix(prefix: str) -> None:
+    e = _entry(title="Surface processes", abstract="Mineral {D}ust darkens bare ice.")
+    assert matches_query(e, f"{prefix}:dust")
+    assert matches_query(e, f'{prefix}:"dust darkens"')
+    assert matches_query(e, f"{prefix}:dark*")
+    assert not matches_query(e, f"{prefix}:surface")
+
+
+def test_plain_words_still_skip_the_abstract() -> None:
+    e = _entry(title="Surface processes", abstract="Mineral dust darkens bare ice.")
+    assert not matches_query(e, "dust")
+
+
+def test_abstract_group() -> None:
+    e = _entry(abstract="Black carbon on snow.")
+    assert matches_query(e, 'ab:(dust OR "black carbon")')
+
+
+@pytest.mark.parametrize(
+    ("query", "unknown"),
+    [
+        ("abstrct:dust", ["abstrct"]),
+        ("foo:(a OR b) k:ice bar:x foo:y", ["foo", "bar"]),
+        ("ab:dust t:ice y:2015- AB:x", []),
+        ("u:https://example.org/x", []),
+        ('"note: quoted" k:"a: b"', []),
+        ("10.1000:xyz dust", []),
+        ("dust", []),
+    ],
+)
+def test_unknown_prefixes(query: str, unknown: list[str]) -> None:
+    from bibtui.bib.search import unknown_prefixes
+
+    assert unknown_prefixes(query) == unknown
