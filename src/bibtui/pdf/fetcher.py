@@ -225,9 +225,7 @@ def _create_tmp_file(dest: Path) -> tuple[int, str]:
     while True:
         tmp_path = str(dest.parent / f".{dest.name}.{secrets.token_hex(4)}.tmp")
         try:
-            return os.open(
-                tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666
-            ), tmp_path
+            return os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), tmp_path
         except FileExistsError:
             continue
 
@@ -612,7 +610,9 @@ def fetch_pdf(
     """
     token = _progress_cb.set(progress)
     try:
-        return _fetch_pdf(entry, dest_dir, unpaywall_email, openalex_api_key, overwrite)
+        return _fetch_pdf(
+            entry, dest_dir, unpaywall_email, openalex_api_key, overwrite
+        )
     finally:
         _progress_cb.reset(token)
 

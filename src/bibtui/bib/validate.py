@@ -120,7 +120,9 @@ def _apply_fixes(entry: BibEntry, fixes: list[str]) -> None:
             record(name, current, _escape_bare_specials(current))
 
 
-def _required_is_blocking(name: str, mode: str, baseline: BibEntry | None) -> bool:
+def _required_is_blocking(
+    name: str, mode: str, baseline: BibEntry | None
+) -> bool:
     """Return True if an empty required *name* should block rather than warn.
 
     A missing required field blocks for new entries, or for edits only when the
@@ -157,7 +159,9 @@ def validate_entry(
     if not key:
         blocking.append({"field": "key", "message": "Cite key is required."})
     elif any(ch.isspace() for ch in key):
-        blocking.append({"field": "key", "message": "Cite key cannot contain spaces."})
+        blocking.append(
+            {"field": "key", "message": "Cite key cannot contain spaces."}
+        )
 
     spec = ENTRY_TYPES.get(normalized.entry_type, {})
     required = spec.get("required", [])
@@ -197,7 +201,9 @@ def validate_entry(
                 and not preexisting
                 and _required_is_blocking("year", mode, baseline)
             ):
-                blocking.append({"field": "year", "message": "Year must be a number."})
+                blocking.append(
+                    {"field": "year", "message": "Year must be a number."}
+                )
             else:
                 warnings.append(f"Year '{year_raw}' is not a number.")
 
