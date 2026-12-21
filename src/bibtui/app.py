@@ -33,8 +33,10 @@ from bibtui.utils import update_check
 from bibtui.utils.clipboard import copy_to_os_clipboard
 from bibtui.utils.doi import normalize_doi
 from bibtui.utils.config import (
+    SETTINGS_FIELDS,
     Config,
     clamp_detail_panel_percent,
+    config_mtime,
     is_first_run,
     load_config,
     save_config,
@@ -223,6 +225,7 @@ class BibTuiApp(App):
         self._last_duplicates: dict[str, int] = {}
         self._first_run = is_first_run()
         self._config: Config = load_config()
+        self._config_mtime = config_mtime()
         self._filter_store: FilterStore = load_filters()
 
     def compose(self) -> ComposeResult:
@@ -306,7 +309,7 @@ class BibTuiApp(App):
         if agent_skill.skill_status(agent_skill.global_skill_path()) != "missing":
             return
         self._config.agent_skill_hint_shown = True
-        save_config(self._config)
+        self._save_config()
         self.notify(
             "bibtui has commands for scripts and AI agents. To let Claude Code "
             "search and edit your library, press Ctrl+P → "
@@ -356,7 +359,7 @@ class BibTuiApp(App):
         recent = [r for r in self._config.recent_files if r != path]
         recent.insert(0, path)
         self._config.recent_files = recent[:8]
-        save_config(self._config)
+        self._save_config()
 
     def _start_update_check(self) -> None:
         if not self._config.check_for_updates:
@@ -412,7 +415,7 @@ class BibTuiApp(App):
         if should_notify:
             self._config.update_last_notified_utc = checked_at_utc
 
-        save_config(self._config)
+        self._save_config()
 
         if should_notify and latest:
             self._show_update_notification(latest)
@@ -432,7 +435,7 @@ class BibTuiApp(App):
 
     def _on_cached_update_available(self, latest: str, notified_at_utc: str) -> None:
         self._config.update_last_notified_utc = notified_at_utc
-        save_config(self._config)
+        self._save_config()
         self._show_update_notification(latest)
 
     def _show_update_notification(self, latest: str) -> None:
@@ -468,7 +471,7 @@ class BibTuiApp(App):
         if new_percent == self._config.detail_panel_percent:
             return
         self._config.detail_panel_percent = new_percent
-        save_config(self._config)
+        self._save_config()
         self._apply_split()
 
     def on_paste(self, event: events.Paste) -> None:
@@ -527,6 +530,44 @@ class BibTuiApp(App):
         self._disk_warned = False
         self._dirty = False
 
+    def _save_config(self) -> None:
+        """Save the config, keeping settings another program changed.
+
+        ``bibtui settings`` (an AI agent, a script) may have changed the
+        settings since this app read them; saving the app's copy as it is
+        would undo that.
+        """
+        self._refresh_settings_from_disk()
+        save_config(self._config)
+        self._config_mtime = config_mtime()
+
+    def _refresh_settings_from_disk(self) -> None:
+        """Take over the settings if config.toml was written by someone else."""
+        mtime = config_mtime()
+        if mtime is None or mtime == self._config_mtime:
+            return
+        self._config_mtime = mtime
+        disk = load_config()
+        changed = [
+            name
+            for name in SETTINGS_FIELDS
+            if getattr(disk, name) != getattr(self._config, name)
+        ]
+        if not changed:
+            return
+        for name in changed:
+            setattr(self._config, name, getattr(disk, name))
+        if "pdf_base_dir" in changed or "default_citation_style" in changed:
+            try:
+                entry_list = self.query_one(EntryList)
+                detail = self.query_one(EntryDetail)
+            except Exception:  # noqa: BLE001 — not mounted yet
+                return
+            entry_list.set_pdf_base_dir(self._config.pdf_base_dir)
+            detail.set_pdf_base_dir(self._config.pdf_base_dir)
+            detail.set_default_csl_style(self._config.default_citation_style)
+            entry_list.refresh_entries(self._entries)
+
     def _check_disk(self) -> None:
         """Notice changes made to the .bib file by another program.
 
@@ -536,7 +577,10 @@ class BibTuiApp(App):
         what to do (see :meth:`action_save`). Waits while a dialog is open,
         since dialogs may hold entries that a reload would replace.
         """
-        if self._disk is None or len(self.screen_stack) > 1:
+        if len(self.screen_stack) > 1:
+            return
+        self._refresh_settings_from_disk()
+        if self._disk is None:
             return
         if not self._disk.changed():
             return
@@ -1368,18 +1412,18 @@ class BibTuiApp(App):
         if keys is None:
             return
         self._config.table_columns = keys
-        save_config(self._config)
+        self._save_config()
         self.query_one(EntryList).set_columns(keys)
         self.notify("Table columns updated.", timeout=3)
 
     def on_entry_list_sort_changed(self, event: EntryList.SortChanged) -> None:
         self._config.sort_column = event.column
         self._config.sort_reverse = event.reverse
-        save_config(self._config)
+        self._save_config()
 
     def action_reset_theme(self) -> None:
         self._config.theme = ""
-        save_config(self._config)
+        self._save_config()
         self._theme_auto_updating = True
         self.theme = self._apply_omarchy_theme()
         self._theme_auto_updating = False
@@ -1644,7 +1688,7 @@ class BibTuiApp(App):
         def _after_welcome(open_settings: bool | None) -> None:
             # Always persist an empty config so this modal never appears again.
             if is_first_run():
-                save_config(self._config)
+                self._save_config()
             if open_settings:
                 self.push_screen(SettingsModal(self._config), self._on_settings_done)
 
@@ -1675,7 +1719,7 @@ class BibTuiApp(App):
         if not self._theme_initialized or self._theme_auto_updating:
             return
         self._config.theme = theme_name
-        save_config(self._config)
+        self._save_config()
 
     def _sync_omarchy_theme(self) -> None:
         if self._config.theme:
@@ -1691,6 +1735,7 @@ class BibTuiApp(App):
             return
         self._config = result
         save_config(result)
+        self._config_mtime = config_mtime()
         self.query_one(EntryList).set_pdf_base_dir(result.pdf_base_dir)
         detail = self.query_one(EntryDetail)
         detail.set_pdf_base_dir(result.pdf_base_dir)

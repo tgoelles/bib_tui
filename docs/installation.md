@@ -60,15 +60,16 @@ bibtui references.bib
 ## Using bibtui with an AI agent
 
 Besides the TUI, bibtui has commands for the shell, scripts and AI agents such
-as Claude Code. To teach Claude Code to use them, install the skill that comes
-with bibtui:
+as Claude Code, Codex, Copilot or Cursor. To teach your agent to use them,
+install the skill that comes with bibtui:
 
 ```bash
-bibtui skill install
+bibtui skill install                       # Claude Code
+bibtui skill install --dir .github/skills  # another agent's skills folder
 ```
 
-Other agents, and the commands themselves, are covered in
-[Command line & AI agents](guide/cli.md).
+The commands and the skill are covered in
+[Command line & AI agents](guide/cli.md#teaching-your-agent-bibtui).
 
 ## Staying up to date
 

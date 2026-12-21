@@ -57,6 +57,19 @@ def project_skill_path(project: Path | str = ".") -> Path:
     return Path(project).resolve() / ".claude" / "skills" / SKILL_NAME / SKILL_FILE
 
 
+def dir_skill_path(skills_dir: Path | str) -> Path:
+    """Where the skill goes in an agent's skills folder *skills_dir*.
+
+    Agent Skills live in a folder of their own, named after the skill:
+    <skills_dir>/bibtui/SKILL.md. A *skills_dir* that already is that
+    folder (…/skills/bibtui) is used as it is.
+    """
+    folder = Path(skills_dir).expanduser().resolve()
+    if folder.name != SKILL_NAME:
+        folder = folder / SKILL_NAME
+    return folder / SKILL_FILE
+
+
 def skill_status(path: Path) -> SkillStatus:
     """Whether the skill at *path* is missing, this version's, or another one.
 

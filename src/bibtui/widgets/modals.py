@@ -1953,11 +1953,15 @@ _HELP_PARTS = [
             (
                 "Commands — run them in a shell",
                 [
-                    ("bibtui search refs.bib 'k:firn'", "Find entries"),
-                    ("bibtui add refs.bib --doi DOI", "Add an entry"),
-                    ("bibtui import-pdf refs.bib *.pdf", "Import PDFs"),
-                    ("bibtui fill refs.bib --all", "Fill in missing fields"),
-                    ("bibtui tag refs.bib KEY --add firn", "Add a keyword"),
+                    ("bibtui search refs.bib 'k:firn'", "Find entries (like s)"),
+                    ("bibtui import refs.bib DOI *.pdf", "Add entries (like n)"),
+                    ("bibtui edit refs.bib KEY year=2021", "Edit an entry (like e)"),
+                    ("bibtui edit refs.bib --all --fill abstract", "Fill in abstracts"),
+                    (
+                        "bibtui keywords edit refs.bib KEY --add firn",
+                        "Add a keyword (like k)",
+                    ),
+                    ("bibtui settings", "Show or change the settings"),
                     ("bibtui --help", "Every command"),
                 ],
             ),
@@ -1971,7 +1975,8 @@ _HELP_PARTS = [
                         'or "add these PDFs".',
                     ),
                     ("bibtui skill install", "Claude Code, all projects"),
-                    ("bibtui skill --body", "Print it for AGENTS.md (Codex, …)"),
+                    ("bibtui skill install --dir DIR", "Any agent's skills folder"),
+                    ("bibtui skill --body", "Print it for AGENTS.md"),
                     (
                         None,
                         "Or Ctrl+P → AI agents: Install the bibtui skill. "

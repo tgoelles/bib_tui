@@ -28,6 +28,23 @@ Open the command palette with <kbd>Ctrl</kbd>+<kbd>P</kbd> and choose
 
 Save with <kbd>Ctrl</kbd>+<kbd>S</kbd>.
 
+### From the command line
+
+The same settings can be shown and changed from the shell, so a script or an
+AI agent can do the setup for you:
+
+```bash
+bibtui settings                                   # show them
+bibtui settings pdf_base_dir=~/papers unpaywall_email=me@example.org
+bibtui settings auto_fetch_pdf=false default_citation_style=apa
+```
+
+The names are `pdf_base_dir`, `pdf_download_dir`, `unpaywall_email`,
+`openalex_api_key`, `auto_fetch_pdf`, `check_for_updates` (both `true` or
+`false`) and `default_citation_style` (the name of a style in
+`~/.config/bibtui/csl`). An open bibtui picks up the changes within a few
+seconds. See [Command line & AI agents](guide/cli.md#settings).
+
 ## Table columns
 
 You can choose which columns the entry table shows, and in what order. Open the

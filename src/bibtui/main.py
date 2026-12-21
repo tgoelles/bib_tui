@@ -6,6 +6,16 @@ from bibtui import __version__
 from bibtui.cli import COMMANDS, error_json
 
 
+# ``bibtui --help`` lists the commands in these groups, in this order, as the
+# TUI is used: find entries, add them, change them.
+COMMAND_SECTIONS = (
+    ("Find", ("search", "show")),
+    ("Add", ("import",)),
+    ("Change", ("edit", "keywords")),
+    ("Other", ("open", "settings", "skill")),
+)
+
+
 class _DefaultToOpen(click.Group):
     """A group where anything that isn't a subcommand opens the TUI.
 
@@ -18,6 +28,28 @@ class _DefaultToOpen(click.Group):
             args = ["open", *args]
         ctx.meta["bibtui.json"] = "--json" in args
         return super().parse_args(ctx, args)
+
+    def format_commands(self, ctx: click.Context, formatter) -> None:
+        """List the commands by section (see ``COMMAND_SECTIONS``)."""
+        listed: set[str] = set()
+        width = formatter.width - 6 - max(len(n) for n in self.commands)
+        for title, names in COMMAND_SECTIONS:
+            rows = []
+            for name in names:
+                command = self.get_command(ctx, name)
+                if command is None or command.hidden:
+                    continue
+                listed.add(name)
+                rows.append((name, command.get_short_help_str(limit=width)))
+            if rows:
+                with formatter.section(title):
+                    formatter.write_dl(rows)
+        rest = [n for n in self.list_commands(ctx) if n not in listed]
+        if rest:
+            with formatter.section("More"):
+                formatter.write_dl(
+                    [(n, self.get_command(ctx, n).get_short_help_str()) for n in rest]
+                )
 
     def invoke(self, ctx: click.Context):
         """With ``--json``, report errors on stdout as JSON too.
@@ -47,14 +79,15 @@ def main() -> None:
       bibtui                                open the TUI with a file picker
       bibtui references.bib                 open the TUI on a file
       bibtui search references.bib 'k:firn' --json
-      bibtui show references.bib Smith2020
+      bibtui import references.bib 10.5194/tc-15-1-2021
+      bibtui COMMAND --help                 options of a command
 
     \b
     Docs & source: https://github.com/tgoelles/bib_tui
     """
 
 
-@main.command("open")
+@main.command("open", short_help="Open the TUI (the default without a command).")
 @click.argument(
     "bib_file",
     type=click.Path(exists=True, readable=True, dir_okay=False),

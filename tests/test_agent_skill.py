@@ -105,9 +105,8 @@ def test_skill_status_reports_outdated(tmp_path, monkeypatch) -> None:
     target.parent.mkdir(parents=True)
     target.write_text("old\n", encoding="utf-8")
     result = CliRunner().invoke(main, ["skill", "status", "--json"])
-    data = json.loads(result.output)
-    assert data["global"]["status"] == "outdated"
-    assert data["project"]["status"] == "missing"
+    places = {p["where"]: p["status"] for p in json.loads(result.output)["places"]}
+    assert places == {"global": "outdated", "project": "missing"}
     result = CliRunner().invoke(main, ["skill", "status"])
     assert "bibtui skill install` to update" in result.output
     assert "not installed" in result.output
@@ -192,3 +191,47 @@ async def test_palette_lists_the_skill_command() -> None:
         provider = BibTuiCommands(app.screen)
         labels = [c[0] for c in provider._commands()]
         assert "AI agents: Install the bibtui skill for Claude Code" in labels
+
+
+# --- other agents: --dir ------------------------------------------------------
+
+
+def test_dir_skill_path(tmp_path) -> None:
+    expected = tmp_path / "skills" / "bibtui" / "SKILL.md"
+    assert agent_skill.dir_skill_path(tmp_path / "skills") == expected
+    # A folder that is already the skill's own is used as it is.
+    assert agent_skill.dir_skill_path(tmp_path / "skills" / "bibtui") == expected
+
+
+def test_skill_install_into_another_agents_folder(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(
+        main, ["skill", "install", "--dir", ".github/skills", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    target = tmp_path / ".github/skills/bibtui/SKILL.md"
+    assert json.loads(result.stdout)["path"] == str(target)
+    assert target.read_bytes() == agent_skill.skill_bytes()
+    assert not _claude_dir().exists()
+
+    result = CliRunner().invoke(
+        main, ["skill", "status", "--dir", ".github/skills", "--json"]
+    )
+    places = json.loads(result.stdout)["places"]
+    assert places[-1] == {"where": "dir", "path": str(target), "status": "current"}
+
+
+def test_skill_install_project_and_dir_conflict(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(main, ["skill", "install", "--project", "--dir", "x"])
+    assert result.exit_code == 2
+    assert not (tmp_path / "x").exists()
+
+
+def test_outdated_dir_status_names_the_right_command(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / "agent/bibtui/SKILL.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("old\n", encoding="utf-8")
+    result = CliRunner().invoke(main, ["skill", "status", "--dir", "agent"])
+    assert "`bibtui skill install --dir agent` to update" in result.output
