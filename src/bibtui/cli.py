@@ -1096,6 +1096,113 @@ def _find_existing(entry: BibEntry, entries: list[BibEntry]) -> BibEntry | None:
     )
 
 
+PROJECT_OPTION = click.option(
+    "--project",
+    is_flag=True,
+    help="Use .claude/skills/ in the current directory instead of ~/.claude/skills/.",
+)
+
+
+def _skill_path(project: bool) -> Path:
+    from bibtui.agent_skill import global_skill_path, project_skill_path
+
+    return project_skill_path() if project else global_skill_path()
+
+
+@click.group("skill", invoke_without_command=True)
+@click.option(
+    "--body",
+    is_flag=True,
+    help="Leave out the header between the --- lines, for AGENTS.md and the like.",
+)
+@click.pass_context
+def skill_cmd(ctx: click.Context, body: bool) -> None:
+    """Print the skill that teaches AI agents to use bibtui, or install it.
+
+    \b
+    bibtui skill install            for Claude Code, in all your projects
+    bibtui skill install --project  for Claude Code, in this project only
+    bibtui skill status             is it installed, and up to date?
+    bibtui skill --body >> AGENTS.md   for Codex, Cursor and other agents
+
+    The skill ships with bibtui, so it always describes the commands of the
+    version you have. After upgrading bibtui, run `bibtui skill install` again.
+    """
+    if ctx.invoked_subcommand is not None:
+        return
+    from bibtui.agent_skill import skill_body, skill_text
+
+    click.echo(skill_body() if body else skill_text(), nl=False)
+
+
+@skill_cmd.command("install")
+@PROJECT_OPTION
+@DRY_RUN_OPTION
+@JSON_OPTION
+def skill_install_cmd(project: bool, dry_run: bool, as_json: bool) -> None:
+    """Install the skill for Claude Code, or update it to this version."""
+    from bibtui import __version__
+    from bibtui.agent_skill import display_path, install_skill
+
+    path = _skill_path(project)
+    try:
+        result = install_skill(path, dry_run=dry_run)
+    except OSError as e:
+        raise CliError(f"could not write {path}: {e}", EXIT_FAILED) from None
+    if as_json:
+        _print_json(
+            {
+                "status": result,
+                "path": str(path),
+                "version": __version__,
+                "dry_run": dry_run,
+            }
+        )
+        return
+    where = display_path(path)
+    if result == "unchanged":
+        click.echo(f"The skill in {where} is already this version's ({__version__}).")
+        return
+    verb = {"installed": "install", "updated": "update"}[result]
+    if dry_run:
+        click.echo(f"Would {verb} the skill in {where} (dry run, nothing written).")
+        return
+    click.echo(f"{result.capitalize()} the skill in {where} (bibtui {__version__}).")
+    click.echo("Claude Code now uses bibtui when you ask about a .bib file.")
+
+
+@skill_cmd.command("status")
+@JSON_OPTION
+def skill_status_cmd(as_json: bool) -> None:
+    """Show where the skill is installed and whether it is up to date."""
+    from bibtui import __version__
+    from bibtui.agent_skill import display_path, skill_status
+
+    places = {"global": _skill_path(False), "project": _skill_path(True)}
+    statuses = {name: skill_status(path) for name, path in places.items()}
+    if as_json:
+        _print_json(
+            {
+                "version": __version__,
+                **{
+                    name: {"path": str(places[name]), "status": status}
+                    for name, status in statuses.items()
+                },
+            }
+        )
+        return
+    labels = {
+        "missing": "not installed",
+        "current": "up to date",
+        "outdated": f"differs from bibtui {__version__}'s skill: run "
+        "`bibtui skill install{flag}` to update it",
+    }
+    for name, status in statuses.items():
+        flag = " --project" if name == "project" else ""
+        label = labels[status].format(flag=flag)
+        click.echo(f"{name:8} {display_path(places[name])}: {label}")
+
+
 COMMANDS = (
     list_cmd,
     search_cmd,
@@ -1106,4 +1213,5 @@ COMMANDS = (
     import_pdf_cmd,
     fill_cmd,
     set_cmd,
+    skill_cmd,
 )

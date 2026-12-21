@@ -81,5 +81,10 @@ builds the site, and deploys it to GitHub Pages.
 - bibtui aims at a **focused feature set**. For bulk cleanup, reach for
   [bibtex-tidy](https://github.com/FlamingTempura/bibtex-tidy) or edit the `.bib`
   directly.
+- The agent skill lives in `src/bibtui/agent_skill/SKILL.md`, inside the
+  package, so `bibtui skill install` installs the version that matches the
+  code. `skills/bibtui/SKILL.md` is a copy for reading on GitHub: after
+  editing the skill, copy it over (a test checks the two are the same). When
+  you add or change a command, update the skill too.
 
 Thanks for helping make bibtui better. :material-heart:

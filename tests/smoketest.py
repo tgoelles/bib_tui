@@ -25,7 +25,16 @@ async def main() -> None:
         print(f"OK  {len(entry_list._all_entries)} entries loaded from {BIB.name}")
 
 
+def check_agent_skill() -> None:
+    """SKILL.md must be inside the built package, not only in the repository."""
+    from bibtui.agent_skill import skill_text
+
+    assert skill_text().startswith("---\nname: bibtui\n"), "SKILL.md not packaged"
+    print("OK  agent skill packaged")
+
+
 if __name__ == "__main__":
+    check_agent_skill()
     asyncio.run(main())
     print("Smoke test passed.")
     sys.exit(0)

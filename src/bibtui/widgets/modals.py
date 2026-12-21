@@ -1927,6 +1927,56 @@ _HELP_PARTS = [
                     ),
                     ("[bold]Check for updates[/bold]",),
                     (None, "Checks PyPI for a newer bibtui release."),
+                    (
+                        "[bold]AI agents: Install the bibtui skill for Claude Code[/bold]",
+                    ),
+                    (None, "See Command line & AI agents below."),
+                ],
+            ),
+        ],
+    ),
+    (
+        "Command line & AI agents",
+        [
+            (
+                "Without the TUI",
+                [
+                    (
+                        None,
+                        "bibtui also has commands that search, add and change a "
+                        ".bib file from the shell, a script or an AI agent. They "
+                        "never prompt, and print JSON with --json. This window "
+                        "reloads their changes by itself.",
+                    ),
+                ],
+            ),
+            (
+                "Commands — run them in a shell",
+                [
+                    ("bibtui search refs.bib 'k:firn'", "Find entries"),
+                    ("bibtui add refs.bib --doi DOI", "Add an entry"),
+                    ("bibtui import-pdf refs.bib *.pdf", "Import PDFs"),
+                    ("bibtui fill refs.bib --all", "Fill in missing fields"),
+                    ("bibtui tag refs.bib KEY --add firn", "Add a keyword"),
+                    ("bibtui --help", "Every command"),
+                ],
+            ),
+            (
+                "Teach your AI agent",
+                [
+                    (
+                        None,
+                        "A skill tells an agent how to use these commands, so you "
+                        'can ask it "which papers about firn are in refs.bib?" '
+                        'or "add these PDFs".',
+                    ),
+                    ("bibtui skill install", "Claude Code, all projects"),
+                    ("bibtui skill --body", "Print it for AGENTS.md (Codex, …)"),
+                    (
+                        None,
+                        "Or Ctrl+P → AI agents: Install the bibtui skill. "
+                        "Install it again after upgrading bibtui.",
+                    ),
                 ],
             ),
         ],

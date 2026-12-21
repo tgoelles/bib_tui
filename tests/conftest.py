@@ -34,6 +34,15 @@ def _isolated_config(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_claude_dir(tmp_path_factory, monkeypatch):
+    """Point Claude Code's directory at a folder that doesn't exist, so no test
+    reads or writes the developer's ~/.claude (the agent skill). A test that
+    needs it creates the folder ``CLAUDE_CONFIG_DIR`` names."""
+    missing = tmp_path_factory.mktemp("claude") / "dot-claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(missing))
+
+
+@pytest.fixture(autouse=True)
 def _isolated_filters_path(tmp_path, monkeypatch):
     """Point every test at its own filters.toml, never the real
     ~/.config/bibtui/filters.toml on the developer's machine — its active
@@ -88,7 +97,9 @@ def wire_dummies(app, monkeypatch, dummy_list=None, dummy_detail=None):
     monkeypatch.setattr(
         app,
         "notify",
-        lambda message, **kwargs: notifications.append((message, kwargs.get("severity"))),
+        lambda message, **kwargs: notifications.append(
+            (message, kwargs.get("severity"))
+        ),
     )
     monkeypatch.setattr(app, "call_after_refresh", lambda fn, *a, **k: fn(*a, **k))
     return dummy_list, dummy_detail, notifications

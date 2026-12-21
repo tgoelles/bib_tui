@@ -12,6 +12,9 @@ unique, and works already in the library are not added twice. Don't edit the
 
 If `bibtui` isn't installed, run it with `uvx bibtui …` or install it with
 `uv tool install bibtui`. `bibtui COMMAND --help` lists every option.
+This skill ships with bibtui: if a command described here doesn't exist, the
+installed bibtui is older than the skill, so suggest `uv tool upgrade bibtui`.
+After an upgrade, `bibtui skill install` updates the skill to match.
 
 ## Rules
 

@@ -17,6 +17,7 @@ from textual.markup import escape
 from textual.widgets import DataTable, Footer, Header, Input, TextArea
 
 from bibtui import DOCS_URL, __version__
+from bibtui import agent_skill
 from bibtui.bib import parser
 from bibtui.bib.citekeys import (
     author_year_base,
@@ -84,6 +85,12 @@ class BibTuiCommands(Provider):
     def _commands(self) -> tuple[tuple[str, object, str], ...]:
         app = cast("BibTuiApp", self.app)
         commands = (
+            (
+                "AI agents: Install the bibtui skill for Claude Code",
+                app.action_install_agent_skill,
+                "Teach Claude Code to search and edit your .bib files with "
+                "bibtui's commands",
+            ),
             (
                 "Check for updates",
                 app.action_check_for_updates,
@@ -250,6 +257,8 @@ class BibTuiApp(App):
             self._start_update_check()
             if self._first_run:
                 self.call_after_refresh(self._show_first_run)
+            else:
+                self._maybe_show_agent_skill_hint()
         else:
             self._update_title()
             self.call_after_refresh(self._show_file_picker)
@@ -257,7 +266,9 @@ class BibTuiApp(App):
     def _update_title(self) -> None:
         """Set the header's title/subtitle: filename, and the active filter if any."""
         self.title = (
-            f"bibtui — {os.path.basename(self._bib_path)}" if self._bib_path else "bibtui"
+            f"bibtui — {os.path.basename(self._bib_path)}"
+            if self._bib_path
+            else "bibtui"
         )
         self.sub_title = (
             f"Filter: {self._filter_store.active}" if self._filter_store.active else ""
@@ -279,6 +290,67 @@ class BibTuiApp(App):
         self._start_update_check()
         if self._first_run:
             self.call_after_refresh(self._show_first_run)
+        else:
+            self._maybe_show_agent_skill_hint()
+
+    def _maybe_show_agent_skill_hint(self) -> None:
+        """Tell Claude Code users, once, that bibtui can teach their agent.
+
+        Shown only if Claude Code's directory exists and the skill isn't
+        installed there; never again after that, whatever the user does.
+        """
+        if self._config.agent_skill_hint_shown:
+            return
+        if not agent_skill.claude_config_dir().is_dir():
+            return
+        if agent_skill.skill_status(agent_skill.global_skill_path()) != "missing":
+            return
+        self._config.agent_skill_hint_shown = True
+        save_config(self._config)
+        self.notify(
+            "bibtui has commands for scripts and AI agents. To let Claude Code "
+            "search and edit your library, press Ctrl+P → "
+            "[bold]AI agents: Install the bibtui skill[/bold].",
+            title="Tip: Claude Code",
+            timeout=15,
+        )
+
+    def action_install_agent_skill(self) -> None:
+        """Install the skill for Claude Code, after asking (command palette)."""
+        path = agent_skill.global_skill_path()
+        where = escape(agent_skill.display_path(path))
+        status = agent_skill.skill_status(path)
+        if status == "current":
+            self.notify(
+                f"The bibtui skill for Claude Code is installed and up to date:\n{where}",
+                timeout=6,
+            )
+            return
+        verb = "Install" if status == "missing" else "Update"
+        message = (
+            f"{verb} the bibtui skill for Claude Code in\n[bold]{where}[/bold]?\n\n"
+            "Claude Code then uses bibtui's commands in all your projects when "
+            "you ask about a .bib file. From the shell: bibtui skill install."
+        )
+        if status == "outdated":
+            message += "\n\nThe file there differs from this version's skill."
+        self.push_screen(
+            ConfirmModal(message),
+            lambda confirmed: self._install_agent_skill(path) if confirmed else None,
+        )
+
+    def _install_agent_skill(self, path: Path) -> None:
+        where = escape(agent_skill.display_path(path))
+        try:
+            result = agent_skill.install_skill(path)
+        except OSError as e:
+            self.notify(
+                f"Could not write the skill: {escape(str(e))}",
+                severity="error",
+                timeout=8,
+            )
+            return
+        self.notify(f"Skill {result} in {where}", timeout=6)
 
     def _record_recent_file(self, path: str) -> None:
         recent = [r for r in self._config.recent_files if r != path]
