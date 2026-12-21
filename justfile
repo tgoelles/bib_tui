@@ -2,7 +2,7 @@ default:
     @just --list
 
 # Bump patch version, tag, and push
-patch:
+patch: && reinstall
     uv version --bump patch
     git add pyproject.toml uv.lock CHANGELOG.md
     git commit -m "bump version to $(uv version --short)"
@@ -11,7 +11,7 @@ patch:
     git push --tags
 
 # Bump minor version, tag, and push
-minor:
+minor: && reinstall
     uv version --bump minor
     git add pyproject.toml uv.lock CHANGELOG.md
     git commit -m "bump version to $(uv version --short)"
@@ -20,13 +20,17 @@ minor:
     git push --tags
 
 # Bump major version, tag, and push
-major:
+major: && reinstall
     uv version --bump major
     git add pyproject.toml uv.lock CHANGELOG.md
     git commit -m "bump version to $(uv version --short)"
     git tag "v$(uv version --short)"
     git push
     git push --tags
+
+# reinstall the local editable bibtui tool, so `bibtui --version` matches pyproject.toml
+reinstall:
+    uv tool install --editable {{justfile_directory()}} --force
 
 # run with MyCollection.bib example
 run:
