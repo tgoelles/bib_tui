@@ -5,9 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+### [1.3.0] - 2026-12-20
 
-### Added
+
+
+## Added
 
 - **A command line for the shell, scripts and AI agents** ([#92](https://github.com/tgoelles/bib_tui/issues/92)) — bibtui's commands work on a `.bib` file without opening the TUI, and follow its words and workflow: find, add, change. `bibtui refs.bib` still opens the TUI. See the new *Command line & AI agents* guide.
   - `bibtui search refs.bib 'k:firn y:2015-'` finds entries with the TUI's search syntax (no query lists them all, `--count` counts them); `bibtui show` prints entries, `--raw` as BibTeX.
