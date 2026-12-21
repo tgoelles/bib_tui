@@ -57,8 +57,24 @@ bibtui references.bib
 
 …or just run `bibtui` and pick a file from the built-in browser.
 
+## Using bibtui with an AI agent
+
+Besides the TUI, bibtui has commands for the shell, scripts and AI agents such
+as Claude Code. To teach Claude Code to use them, install the skill that comes
+with bibtui:
+
+```bash
+bibtui skill install
+```
+
+Other agents, and the commands themselves, are covered in
+[Command line & AI agents](guide/cli.md).
+
 ## Staying up to date
 
 bibtui checks PyPI once a day and tells you when a newer version is available.
 You can also trigger a check on demand from the command palette
 (<kbd>Ctrl</kbd>+<kbd>P</kbd> → **Check for updates**).
+
+After upgrading, run `bibtui skill install` again if you installed the agent
+skill, so it describes the new version's commands.

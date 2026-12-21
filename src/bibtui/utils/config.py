@@ -35,6 +35,7 @@ class Config:
     detail_panel_percent: int = 50  # width of the detail pane in the split view
     sort_column: str = "added"  # column key to sort by; empty = file order
     sort_reverse: bool = True  # True = descending (default: newest Added first)
+    agent_skill_hint_shown: bool = False  # the one-time "skill for Claude Code" tip
 
 
 DETAIL_PANEL_PERCENT_MIN = 20
@@ -166,6 +167,10 @@ def load_config() -> Config:
         sort_reverse=_bool_or_default(
             ui_section.get("sort_reverse"), Config.sort_reverse
         ),
+        agent_skill_hint_shown=_bool_or_default(
+            data.get("hints", {}).get("agent_skill_shown"),
+            Config.agent_skill_hint_shown,
+        ),
     )
 
 
@@ -197,6 +202,9 @@ def save_config(config: Config) -> None:
             "detail_panel_percent": config.detail_panel_percent,
             "sort_column": config.sort_column,
             "sort_reverse": config.sort_reverse,
+        },
+        "hints": {
+            "agent_skill_shown": config.agent_skill_hint_shown,
         },
     }
     with open(CONFIG_PATH, "wb") as f:

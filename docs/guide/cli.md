@@ -15,31 +15,46 @@ bibtui import-pdf refs.bib ~/Downloads/*.pdf
 bibtui tag refs.bib Smith2020 --add firn
 bibtui fill refs.bib --fields abstract
 bibtui set refs.bib Smith2020 year=2021
+bibtui skill install                # teach Claude Code to use these commands
 ```
 
-Run `bibtui COMMAND --help` for every option.
+Run `bibtui COMMAND --help` for every option. Inside the TUI, the
+<kbd>?</kbd> help screen lists the most useful commands too.
 
 ## Teaching your agent bibtui
 
 Agents work best when told how a tool is meant to be used. bibtui ships a
 [skill](https://github.com/tgoelles/bib_tui/blob/main/skills/bibtui/SKILL.md)
 that tells an agent the commands, the search syntax and the rules (use
-`--json`, `--dry-run` first, reuse existing keywords).
+`--json`, `--dry-run` first, reuse existing keywords). It is part of the
+bibtui package, so it always describes the commands of the version you have.
 
 For **Claude Code**, install it for all your projects:
 
 ```bash
-mkdir -p ~/.claude/skills/bibtui
-curl -fsSL https://raw.githubusercontent.com/tgoelles/bib_tui/main/skills/bibtui/SKILL.md \
-  -o ~/.claude/skills/bibtui/SKILL.md
+bibtui skill install
 ```
 
-or for one project, in `.claude/skills/bibtui/SKILL.md` inside it. Claude then
-uses bibtui by itself whenever you ask about your bibliography.
+This writes `~/.claude/skills/bibtui/SKILL.md` (or into `$CLAUDE_CONFIG_DIR`
+if you set it). `bibtui skill install --project` puts it into
+`.claude/skills/` of the current directory instead, so everyone working on
+that project gets it. Claude then uses bibtui by itself whenever you ask about
+your bibliography. You can also install it from the TUI: press
+<kbd>Ctrl</kbd>+<kbd>P</kbd> and choose
+**AI agents: Install the bibtui skill for Claude Code**.
 
-**Other agents** (Codex, Cursor, Gemini CLI, …): paste the skill's text,
-without the header between the `---` lines, into the agent's instructions
-file, such as `AGENTS.md`, or point the agent at it.
+After upgrading bibtui, run `bibtui skill install` again to update the skill.
+`bibtui skill status` shows where it is installed and whether it matches the
+installed bibtui.
+
+**Other agents** (Codex, Cursor, Gemini CLI, …): add the skill's text to the
+agent's instructions file, such as `AGENTS.md`:
+
+```bash
+bibtui skill --body >> AGENTS.md
+```
+
+`bibtui skill` prints the whole skill, including its header.
 
 ## Reading
 
@@ -50,6 +65,7 @@ file, such as `AGENTS.md`, or point the agent at it.
 | `bibtui show FILE KEY...` | All fields of the given entries. `--bibtex` prints the BibTeX source. |
 | `bibtui keywords FILE` | Each keyword with the number of entries using it. |
 | `bibtui open [FILE]` | Opens the TUI; the same as `bibtui [FILE]`. |
+| `bibtui skill` | The [agent skill](#teaching-your-agent-bibtui); `skill install` and `skill status` install and check it. |
 
 `list` and `search` take `--count` to print only the number of entries. Check
 it before printing a large result: a library of 1500 entries with abstracts is
