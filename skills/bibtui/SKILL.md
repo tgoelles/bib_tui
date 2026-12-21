@@ -22,7 +22,8 @@ If `bibtui` isn't installed, run it with `uvx bibtui …` or install it with
 `uv tool install bibtui`. `bibtui COMMAND --help` lists every option.
 This skill ships with bibtui: if a command described here doesn't exist, the
 installed bibtui is older than the skill, so suggest `uv tool upgrade bibtui`.
-After an upgrade, `bibtui skill install` updates the skill to match.
+After an upgrade, `bibtui skill install` (with the same `--project` or
+`--dir DIR` it was installed with) updates the skill to match.
 
 ## Rules
 

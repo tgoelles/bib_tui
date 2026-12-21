@@ -1450,17 +1450,17 @@ def settings_cmd(assignments: tuple[str, ...], dry_run: bool, as_json: bool) -> 
     click.echo(f"(stored in {CONFIG_PATH})", err=True)
 
 
-PROJECT_OPTION = click.option(
-    "--project",
-    is_flag=True,
-    help="Use .claude/skills/ in the current directory instead of ~/.claude/skills/.",
-)
+def _skill_target(project: bool, skills_dir: str | None) -> tuple[Path, str]:
+    """The SKILL.md to install, and the flag that names it (for messages)."""
+    from bibtui.agent_skill import dir_skill_path, global_skill_path, project_skill_path
 
-
-def _skill_path(project: bool) -> Path:
-    from bibtui.agent_skill import global_skill_path, project_skill_path
-
-    return project_skill_path() if project else global_skill_path()
+    if project and skills_dir:
+        raise click.UsageError("give --project or --dir, not both")
+    if skills_dir:
+        return dir_skill_path(skills_dir), f" --dir {skills_dir}"
+    if project:
+        return project_skill_path(), " --project"
+    return global_skill_path(), ""
 
 
 @click.group(
@@ -1471,20 +1471,25 @@ def _skill_path(project: bool) -> Path:
 @click.option(
     "--body",
     is_flag=True,
-    help="Leave out the header between the --- lines, for AGENTS.md and the like.",
+    help="Leave out the header between the --- lines, for AGENTS.md.",
 )
 @click.pass_context
 def skill_cmd(ctx: click.Context, body: bool) -> None:
     """Print the skill that teaches AI agents to use bibtui, or install it.
 
+    The skill is an Agent Skill (agentskills.io): a SKILL.md file that Claude
+    Code, Codex, GitHub Copilot, Cursor and other agents read from their
+    skills folder, and use when you ask about a .bib file.
+
     \b
-    bibtui skill install            for Claude Code, in all your projects
-    bibtui skill install --project  for Claude Code, in this project only
-    bibtui skill status             is it installed, and up to date?
-    bibtui skill --body >> AGENTS.md   for Codex, Cursor and other agents
+    bibtui skill install                    Claude Code, all your projects
+    bibtui skill install --project          Claude Code, this project only
+    bibtui skill install --dir .github/skills    any agent's skills folder
+    bibtui skill status                     is it installed, and up to date?
+    bibtui skill --body >> AGENTS.md        agents without skill support
 
     The skill ships with bibtui, so it always describes the commands of the
-    version you have. After upgrading bibtui, run `bibtui skill install` again.
+    version you have. After upgrading bibtui, install it again.
     """
     if ctx.invoked_subcommand is not None:
         return
@@ -1493,16 +1498,39 @@ def skill_cmd(ctx: click.Context, body: bool) -> None:
     click.echo(skill_body() if body else skill_text(), nl=False)
 
 
+PROJECT_OPTION = click.option(
+    "--project",
+    is_flag=True,
+    help="Claude Code's skills folder in this project: .claude/skills/.",
+)
+DIR_OPTION = click.option(
+    "--dir",
+    "skills_dir",
+    type=click.Path(file_okay=False),
+    help="Another agent's skills folder; the skill goes into DIR/bibtui/.",
+)
+
+
 @skill_cmd.command("install")
 @PROJECT_OPTION
+@DIR_OPTION
 @DRY_RUN_OPTION
 @JSON_OPTION
-def skill_install_cmd(project: bool, dry_run: bool, as_json: bool) -> None:
-    """Install the skill for Claude Code, or update it to this version."""
+def skill_install_cmd(
+    project: bool, skills_dir: str | None, dry_run: bool, as_json: bool
+) -> None:
+    """Install the skill, or update it to this version.
+
+    Without options, for Claude Code in all your projects
+    (~/.claude/skills/, or $CLAUDE_CONFIG_DIR/skills/). --project puts it in
+    .claude/skills/ here; --dir in any agent's skills folder, such as
+    .github/skills for GitHub Copilot. See your agent's documentation, or
+    agentskills.io, for where it looks for skills.
+    """
     from bibtui import __version__
     from bibtui.agent_skill import display_path, install_skill
 
-    path = _skill_path(project)
+    path, _ = _skill_target(project, skills_dir)
     try:
         result = install_skill(path, dry_run=dry_run)
     except OSError as e:
@@ -1526,39 +1554,55 @@ def skill_install_cmd(project: bool, dry_run: bool, as_json: bool) -> None:
         click.echo(f"Would {verb} the skill in {where} (dry run, nothing written).")
         return
     click.echo(f"{result.capitalize()} the skill in {where} (bibtui {__version__}).")
-    click.echo("Claude Code now uses bibtui when you ask about a .bib file.")
+    agent = "Your agent" if skills_dir else "Claude Code"
+    click.echo(f"{agent} now uses bibtui when you ask about a .bib file.")
 
 
 @skill_cmd.command("status")
+@click.option(
+    "--dir",
+    "skills_dirs",
+    multiple=True,
+    type=click.Path(file_okay=False),
+    help="Also check this skills folder. Repeatable.",
+)
 @JSON_OPTION
-def skill_status_cmd(as_json: bool) -> None:
-    """Show where the skill is installed and whether it is up to date."""
+def skill_status_cmd(skills_dirs: tuple[str, ...], as_json: bool) -> None:
+    """Show where the skill is installed and whether it is up to date.
+
+    Checks Claude Code's folders (all projects, and this project), plus each
+    --dir.
+    """
     from bibtui import __version__
     from bibtui.agent_skill import display_path, skill_status
 
-    places = {"global": _skill_path(False), "project": _skill_path(True)}
-    statuses = {name: skill_status(path) for name, path in places.items()}
+    places = [
+        ("global", *_skill_target(False, None)),
+        ("project", *_skill_target(True, None)),
+        *(("dir", *_skill_target(False, d)) for d in skills_dirs),
+    ]
+    rows = [
+        {"where": where, "path": str(path), "status": skill_status(path), "flag": flag}
+        for where, path, flag in places
+    ]
     if as_json:
         _print_json(
             {
                 "version": __version__,
-                **{
-                    name: {"path": str(places[name]), "status": status}
-                    for name, status in statuses.items()
-                },
+                "places": [
+                    {k: r[k] for k in ("where", "path", "status")} for r in rows
+                ],
             }
         )
         return
-    labels = {
-        "missing": "not installed",
-        "current": "up to date",
-        "outdated": f"differs from bibtui {__version__}'s skill: run "
-        "`bibtui skill install{flag}` to update it",
-    }
-    for name, status in statuses.items():
-        flag = " --project" if name == "project" else ""
-        label = labels[status].format(flag=flag)
-        click.echo(f"{name:8} {display_path(places[name])}: {label}")
+    for r in rows:
+        label = {
+            "missing": "not installed",
+            "current": "up to date",
+            "outdated": f"differs from bibtui {__version__}'s skill: run "
+            f"`bibtui skill install{r['flag']}` to update it",
+        }[r["status"]]
+        click.echo(f"{r['where']:8} {display_path(Path(r['path']))}: {label}")
 
 
 COMMANDS = (

@@ -1975,7 +1975,8 @@ _HELP_PARTS = [
                         'or "add these PDFs".',
                     ),
                     ("bibtui skill install", "Claude Code, all projects"),
-                    ("bibtui skill --body", "Print it for AGENTS.md (Codex, …)"),
+                    ("bibtui skill install --dir DIR", "Any agent's skills folder"),
+                    ("bibtui skill --body", "Print it for AGENTS.md"),
                     (
                         None,
                         "Or Ctrl+P → AI agents: Install the bibtui skill. "

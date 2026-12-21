@@ -32,7 +32,7 @@ uvx bibtui myrefs.bib
 # Or install permanently
 uv tool install bibtui
 
-# Let Claude Code use your library (Codex, Cursor, …: see the guide)
+# Let your AI agent use your library: Claude Code here, others with --dir
 bibtui skill install
 ```
 
@@ -53,7 +53,8 @@ bibtui skill install
 - **Script it, or let an AI agent do it** — search, add by DOI, import PDFs
   and tag entries from the shell, with JSON output, so tools like Claude Code
   can answer "which papers about X are in my library?" or "add these PDFs".
-  bibtui ships a skill that teaches your agent the commands:
+  bibtui ships an [Agent Skill](https://agentskills.io) that teaches Claude
+  Code, Codex, Copilot, Cursor and other agents the commands:
   `bibtui skill install`.
   [Learn how →](https://tgoelles.github.io/bib_tui/guide/cli/)
 - **Run anywhere** — laptop, SSH, or an HPC cluster. Full Textual theming,

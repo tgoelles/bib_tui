@@ -19,7 +19,7 @@ them.
 | `bibtui keywords list / edit / rename / delete` | Edit keywords (<kbd>k</kbd>) |
 | `bibtui settings [NAME=VALUE...]` | Ctrl+P → Settings |
 | `bibtui [open] [FILE]` | Opens the TUI |
-| `bibtui skill` | Ctrl+P → AI agents: Install the bibtui skill |
+| `bibtui skill` | Ctrl+P → AI agents: Install the bibtui skill (Claude Code) |
 
 ```bash
 bibtui refs.bib                     # open the TUI, as always
@@ -30,7 +30,7 @@ bibtui edit refs.bib Smith2020 year=2021 urgency=high
 bibtui edit refs.bib --query 'NOT ab:*' --fill abstract
 bibtui keywords edit refs.bib Smith2020 --add firn
 bibtui settings pdf_base_dir=~/papers
-bibtui skill install                # teach Claude Code to use these commands
+bibtui skill install                # teach your AI agent to use these commands
 ```
 
 Run `bibtui COMMAND --help` for every option. Inside the TUI, the
@@ -41,8 +41,11 @@ Run `bibtui COMMAND --help` for every option. Inside the TUI, the
 Agents work best when told how a tool is meant to be used. bibtui ships a
 [skill](https://github.com/tgoelles/bib_tui/blob/main/skills/bibtui/SKILL.md)
 that tells an agent the commands, the search syntax and the rules (use
-`--json`, `--dry-run` first, reuse existing keywords). It is part of the
-bibtui package, so it always describes the commands of the version you have.
+`--json`, `--dry-run` first, reuse existing keywords). It is an
+[Agent Skill](https://agentskills.io): an open format that Claude Code, Codex,
+GitHub Copilot, Cursor and other agents read from their skills folder, loading
+it only when you ask about a bibliography. It is part of the bibtui package,
+so it always describes the commands of the version you have.
 
 For **Claude Code**, install it for all your projects:
 
@@ -53,24 +56,36 @@ bibtui skill install
 This writes `~/.claude/skills/bibtui/SKILL.md` (or into `$CLAUDE_CONFIG_DIR`
 if you set it). `bibtui skill install --project` puts it into
 `.claude/skills/` of the current directory instead, so everyone working on
-that project gets it. Claude then uses bibtui by itself whenever you ask about
-your bibliography. You can also install it from the TUI: press
+that project gets it. You can also install it from the TUI: press
 <kbd>Ctrl</kbd>+<kbd>P</kbd> and choose
 **AI agents: Install the bibtui skill for Claude Code**.
 
-After upgrading bibtui, run `bibtui skill install` again to update the skill.
-`bibtui skill status` shows where it is installed and whether it matches the
-installed bibtui.
+For **other agents**, give `--dir` the folder your agent reads skills from;
+the skill goes into a `bibtui` folder inside it. For GitHub Copilot in a
+project, for example:
 
-**Other agents** (Codex, Cursor, Gemini CLI, …): add the skill's text to the
-agent's instructions file, such as `AGENTS.md`:
+```bash
+bibtui skill install --dir .github/skills
+```
+
+Where an agent looks for skills is in its documentation; the
+[Agent Skills site](https://agentskills.io) lists the agents that support
+them. The community [`skills`](https://skills.sh) tool can also install it
+into several agents at once from this repository, but then you get the skill
+from GitHub, which may describe a newer bibtui than the one you have.
+
+After upgrading bibtui, install the skill again to update it.
+`bibtui skill status` shows whether Claude Code's copies match the installed
+bibtui; add `--dir DIR` to check another folder.
+
+For an agent **without skill support**, add the skill's text to its
+instructions file, such as `AGENTS.md`:
 
 ```bash
 bibtui skill --body >> AGENTS.md
 ```
 
 `bibtui skill` prints the whole skill, including its header.
-
 
 ## Finding entries
 
