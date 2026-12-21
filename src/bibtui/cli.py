@@ -4,14 +4,17 @@ Every command reads the .bib file with the same parser the TUI uses and never
 prompts. ``--json`` prints machine-readable output on stdout; warnings and
 errors go to stderr. Commands that change the file take ``--dry-run``.
 
+The commands follow the TUI: ``search`` and ``show`` find entries, ``import``
+adds them (Add entry → Import by DOI / from PDF / .bib file), ``edit`` changes
+their fields (Edit entry), and ``keywords`` manages keywords (Edit keywords).
+
 Exit codes:
 
 0  success (an empty search is a success too)
-1  some PDFs of ``import-pdf`` could not be imported, or a PDF not linked
+1  some sources of ``import`` were not imported, or a lookup of
+   ``edit --fill`` failed
 2  bad usage: missing file, unknown option or field, invalid query
-3  not found: a cite key not in the file, or a DOI/arXiv id/ISBN nobody knows
-4  already in the library (same DOI, arXiv id or ISBN, or same key and title)
-5  network error while fetching metadata
+3  not found: a cite key that isn't in the file
 
 Nothing here imports Textual, so a command starts in a fraction of the time
 the TUI needs.
@@ -41,16 +44,13 @@ from bibtui.bib.models import BibEntry
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 EXIT_NOT_FOUND = 3
-EXIT_DUPLICATE = 4
-EXIT_NETWORK = 5
 
 
 class CliError(click.ClickException):
     """An error that ends a command with *exit_code*.
 
     With ``--json``, the command group also prints it on stdout as
-    ``{"status": "error", "message": …, "exit_code": …}``, plus *data*
-    (``status="duplicate", key=…`` for a work already in the library), so a
+    ``{"status": "error", "message": …, "exit_code": …}``, plus *data*, so a
     program reading stdout always gets JSON (see ``bibtui.main``).
     """
 
@@ -74,7 +74,7 @@ def error_json(error: click.ClickException) -> dict:
     }
 
 
-# Pause between metadata lookups of one import-pdf run, as in the TUI.
+# Pause between metadata lookups of one import or fill run, as in the TUI.
 _LOOKUP_PAUSE_SECONDS = 0.2
 
 # Fields of the JSON output, in order. ``title_plain`` is the title with LaTeX
@@ -93,7 +93,7 @@ JSON_FIELDS = (
     "abstract",
     "rating",
     "read_state",
-    "priority",
+    "urgency",
     "file",
 )
 # Without --fields, list and search leave out the long fields, so an agent can
@@ -139,7 +139,7 @@ def entry_to_dict(entry: BibEntry, fields: Iterable[str] = JSON_FIELDS) -> dict:
         "abstract": entry.abstract,
         "rating": entry.rating,
         "read_state": entry.read_state,
-        "priority": entry.priority_label if entry.priority else "",
+        "urgency": entry.priority_label if entry.priority else "",
         "file": entry.file,
     }
     return {f: values[f] for f in fields}
@@ -244,23 +244,12 @@ FIELDS_OPTION = click.option(
 )
 
 
-@click.command("list")
+# ── Find: search, show ─────────────────────────────────────────────────────
+
+
+@click.command("search", short_help="Find entries; without a query, list them all.")
 @BIB_FILE
-@JSON_OPTION
-@FIELDS_OPTION
-@COUNT_OPTION
-def list_cmd(bib_file: str, as_json: bool, fields: str | None, count: bool) -> None:
-    """List every entry of BIB_FILE.
-
-    A large library gives a lot of output: to find something, use search.
-    """
-    selected = _parse_fields(fields)
-    _print_entries(_load(bib_file), selected, as_json, count)
-
-
-@click.command("search")
-@BIB_FILE
-@click.argument("query")
+@click.argument("query", required=False, default="")
 @JSON_OPTION
 @FIELDS_OPTION
 @click.option("--limit", type=click.IntRange(min=1), help="Print at most N entries.")
@@ -273,41 +262,45 @@ def search_cmd(
     limit: int | None,
     count: bool,
 ) -> None:
-    """Find entries of BIB_FILE matching QUERY.
+    """Find entries of BIB_FILE matching QUERY; without QUERY, every entry.
 
     QUERY uses the TUI's search syntax: plain words match title, author,
     keywords and cite key; prefixes pick one field (t: title, a: author,
     j: journal, ab: abstract, k: keywords, y: year, c: cite key, r: read
-    state, pr: priority, rt: rating); AND, OR, NOT and parentheses combine
-    terms. An unknown prefix is an error (exit status 2).
+    state, pr: urgency, rt: rating); AND, OR, NOT and parentheses combine
+    terms. An unknown prefix is an error (exit status 2). A large library
+    gives a lot of output: check the size with --count first.
 
     \b
     Examples:
       bibtui search refs.bib 'k:firn y:2015-'
       bibtui search refs.bib '(t:dust OR ab:dust) greenland' --count
       bibtui search refs.bib 'a:(smith OR jones) NOT r:read' --json
+      bibtui search refs.bib --count
     """
     selected = _parse_fields(fields)
-    matcher = _compile_query(query)
-    found = [e for e in _load(bib_file) if matcher(e)]
+    entries = _load(bib_file)
+    if query.strip():
+        matcher = _compile_query(query)
+        entries = [e for e in entries if matcher(e)]
     if limit is not None and not count:
-        found = found[:limit]
-    _print_entries(found, selected, as_json, count)
+        entries = entries[:limit]
+    _print_entries(entries, selected, as_json, count)
 
 
-@click.command("show")
+@click.command("show", short_help="Print entries with all their fields.")
 @BIB_FILE
 @click.argument("keys", nargs=-1, required=True)
 @JSON_OPTION
-@click.option("--bibtex", is_flag=True, help="Print the BibTeX source.")
-def show_cmd(bib_file: str, keys: tuple[str, ...], as_json: bool, bibtex: bool) -> None:
+@click.option("--raw", is_flag=True, help="Print the BibTeX source, like the raw view.")
+def show_cmd(bib_file: str, keys: tuple[str, ...], as_json: bool, raw: bool) -> None:
     """Print the entries of BIB_FILE with the cite keys KEYS, with all fields.
 
     Prints every entry found; if any key is missing, says so on stderr and
     exits with status 3.
     """
-    if as_json and bibtex:
-        raise click.UsageError("use either --json or --bibtex")
+    if as_json and raw:
+        raise click.UsageError("use either --json or --raw")
     by_key = {e.key: e for e in _load(bib_file)}
     found = [by_key[k] for k in keys if k in by_key]
     missing = [k for k in keys if k not in by_key]
@@ -315,7 +308,7 @@ def show_cmd(bib_file: str, keys: tuple[str, ...], as_json: bool, bibtex: bool) 
     if as_json:
         # "other" holds the remaining BibTeX fields (pages, volume, …).
         _print_json([{**entry_to_dict(e), "other": dict(e.raw_fields)} for e in found])
-    elif bibtex:
+    elif raw:
         click.echo(
             "".join(
                 parser.entry_to_bibtex_str(e).strip() + "\n\n" for e in found
@@ -339,83 +332,72 @@ def show_cmd(bib_file: str, keys: tuple[str, ...], as_json: bool, bibtex: bool) 
         sys.exit(EXIT_NOT_FOUND)
 
 
-@click.command("keywords")
-@BIB_FILE
-@JSON_OPTION
-@click.option(
-    "--rename",
-    "renames",
-    multiple=True,
-    metavar="OLD=NEW",
-    help="Rename keyword OLD to NEW in every entry (any case of OLD). Repeatable.",
-)
-@click.option(
-    "--delete",
-    "delete",
-    metavar="KW,...",
-    help="Remove these keywords from every entry (any case).",
-)
-@DRY_RUN_OPTION
-def keywords_cmd(
-    bib_file: str,
-    as_json: bool,
-    renames: tuple[str, ...],
-    delete: str | None,
-    dry_run: bool,
-) -> None:
-    """List the keywords used in BIB_FILE, or rename or delete them everywhere.
+# ── Change: keywords ───────────────────────────────────────────────────────
 
-    Without options, lists each keyword with the number of entries using it,
-    most used first. Before tagging entries, reuse these rather than
-    inventing near-duplicates.
+
+class _DefaultSubcommand(click.Group):
+    """A group that runs its *default* command when given no command name.
+
+    ``bibtui keywords refs.bib`` lists the keywords, like
+    ``bibtui keywords list refs.bib``.
+    """
+
+    def __init__(self, *args, default: str, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.default = default
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        if args and args[0] not in self.commands and not args[0].startswith("-"):
+            args = [self.default, *args]
+        return super().parse_args(ctx, args)
+
+
+@click.group(
+    "keywords",
+    cls=_DefaultSubcommand,
+    default="list",
+    short_help="List, add, remove, rename or delete keywords.",
+)
+def keywords_cmd() -> None:
+    """List keywords, add or remove them on entries, rename or delete them.
 
     \b
-    Examples:
-      bibtui keywords refs.bib --json
-      bibtui keywords refs.bib --rename remote-sensing="remote sensing"
-      bibtui keywords refs.bib --rename greenland=Greenland   # unify case
-      bibtui keywords refs.bib --delete todo,tmp --dry-run
+    bibtui keywords list   refs.bib                          what's in use
+    bibtui keywords edit   refs.bib KEY... --add firn --remove todo
+    bibtui keywords rename refs.bib remote-sensing "remote sensing"
+    bibtui keywords delete refs.bib todo tmp
+
+    Like the TUI's Edit keywords, matching ignores case: adding "greenland"
+    to an entry with "Greenland" changes nothing, and renaming greenland
+    changes every spelling of it.
     """
-    pairs = []
-    for spec in renames:
-        old, sep, new = spec.partition("=")
-        if not sep or not old.strip() or not new.strip() or "," in new:
-            raise click.BadParameter(
-                f"expected OLD=NEW with one keyword each, got {spec!r}",
-                param_hint="--rename",
-            )
-        pairs.append((old.strip(), new.strip()))
-    deleted = split_keywords(delete or "")
-    entries = _load(bib_file)
-
-    if not pairs and not deleted:
-        if dry_run:
-            raise click.UsageError("--dry-run needs --rename or --delete")
-        ranked = keyword_counts(entries)
-        if as_json:
-            _print_json([{"keyword": k, "count": n} for k, n in ranked])
-        else:
-            for k, n in ranked:
-                click.echo(f"{n}\t{k}")
-        return
-
-    changed: dict[str, BibEntry] = {}
-    for old, new in pairs:
-        changed.update((e.key, e) for e in rename_keyword(entries, old, new))
-    if deleted:
-        changed.update((e.key, e) for e in delete_keywords(entries, deleted))
-    _write(entries, bib_file, dry_run, bool(changed))
-    _report_changed(list(changed.values()), dry_run, as_json)
 
 
-@click.command("tag")
+@keywords_cmd.command("list", short_help="List keywords and how many entries use each.")
+@BIB_FILE
+@JSON_OPTION
+def keywords_list_cmd(bib_file: str, as_json: bool) -> None:
+    """List the keywords of BIB_FILE with the number of entries using each.
+
+    Most used first. Before adding keywords to entries, reuse these rather
+    than inventing near-duplicates.
+    """
+    ranked = keyword_counts(_load(bib_file))
+    if as_json:
+        _print_json([{"keyword": k, "count": n} for k, n in ranked])
+    else:
+        for k, n in ranked:
+            click.echo(f"{n}\t{k}")
+
+
+@keywords_cmd.command("edit")
 @BIB_FILE
 @click.argument("keys", nargs=-1, required=True)
 @click.option("--add", "add", metavar="KW,...", help="Keywords to add.")
 @click.option("--remove", "remove", metavar="KW,...", help="Keywords to remove.")
 @DRY_RUN_OPTION
 @JSON_OPTION
-def tag_cmd(
+def keywords_edit_cmd(
     bib_file: str,
     keys: tuple[str, ...],
     add: str | None,
@@ -427,12 +409,12 @@ def tag_cmd(
 
     Matching ignores case: a keyword the entry already has in another case
     isn't added again, and --remove ice also removes "Ice". Run
-    `bibtui keywords FILE` first to reuse existing keywords. If any key is
-    missing, nothing is changed and the exit status is 3.
+    `bibtui keywords list FILE` first to reuse existing keywords. If any key
+    is missing, nothing is changed and the exit status is 3.
 
     \b
     Example:
-      bibtui tag refs.bib Smith2020 Jones2015 --add firn,Greenland --remove todo
+      bibtui keywords edit refs.bib Smith2020 Jones2015 --add firn,Greenland --remove todo
     """
     to_add, to_remove = split_keywords(add or ""), split_keywords(remove or "")
     if not to_add and not to_remove:
@@ -466,265 +448,553 @@ def tag_cmd(
         _dry_run_note(dry_run)
 
 
-@click.command("add")
+@keywords_cmd.command("rename")
 @BIB_FILE
-@click.option("--doi", help="Fetch the entry by DOI (CrossRef, DataCite, …).")
-@click.option("--arxiv", help="Fetch the entry by arXiv id, e.g. 2101.00001.")
-@click.option("--isbn", help="Fetch a book by ISBN (Open Library).")
-@click.option(
-    "--bibtex",
-    type=click.File("r", encoding="utf-8"),
-    help="Add the BibTeX entry in this file; '-' reads standard input.",
+@click.argument("old")
+@click.argument("new")
+@DRY_RUN_OPTION
+@JSON_OPTION
+def keywords_rename_cmd(
+    bib_file: str, old: str, new: str, dry_run: bool, as_json: bool
+) -> None:
+    """Rename the keyword OLD to NEW in every entry of BIB_FILE.
+
+    Any case of OLD is renamed, so this also unifies the case. An entry that
+    already has NEW keeps it once: renaming merges the two keywords.
+
+    \b
+    Examples:
+      bibtui keywords rename refs.bib remote-sensing "remote sensing"
+      bibtui keywords rename refs.bib greenland Greenland   # unify the case
+    """
+    old, new = old.strip(), new.strip()
+    if not old or not new or "," in old or "," in new:
+        raise click.BadParameter(
+            "give one keyword each, without commas", param_hint="OLD NEW"
+        )
+    entries = _load(bib_file)
+    changed = rename_keyword(entries, old, new)
+    _write(entries, bib_file, dry_run, bool(changed))
+    _report_changed(changed, dry_run, as_json)
+
+
+@keywords_cmd.command("delete")
+@BIB_FILE
+@click.argument("keywords", nargs=-1, required=True)
+@DRY_RUN_OPTION
+@JSON_OPTION
+def keywords_delete_cmd(
+    bib_file: str, keywords: tuple[str, ...], dry_run: bool, as_json: bool
+) -> None:
+    """Remove the KEYWORDS from every entry of BIB_FILE (any case).
+
+    \b
+    Example:
+      bibtui keywords delete refs.bib todo tmp --dry-run
+    """
+    deleted = split_keywords(",".join(keywords))
+    if not deleted:
+        raise click.BadParameter("give at least one keyword", param_hint="KEYWORDS")
+    entries = _load(bib_file)
+    changed = delete_keywords(entries, deleted)
+    _write(entries, bib_file, dry_run, bool(changed))
+    _report_changed(changed, dry_run, as_json)
+
+
+# ── Add: import ────────────────────────────────────────────────────────────
+
+_ARXIV_ID_RE = re.compile(
+    r"^(?:arxiv:|https?://arxiv\.org/(?:abs|pdf)/)?"
+    r"(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[a-z]{2})?/\d{7}(?:v\d+)?)(?:\.pdf)?$",
+    re.IGNORECASE,
 )
-@click.option("--key", help="Cite key to use instead of the generated one.")
-@click.option("--keywords", metavar="KW,...", help="Keywords for the new entry.")
+_EXPLICIT_PREFIX_RE = re.compile(r"^(doi|arxiv|isbn):\s*(.+)$", re.IGNORECASE)
+# Statuses after which a source counts as imported.
+_IMPORT_OK = {"added", "linked", "already_present"}
+
+
+def _classify_source(source: str) -> tuple[str, str]:
+    """``(kind, value)`` for an ``import`` SOURCE; a usage error if unknown.
+
+    The kind is ``doi``, ``arxiv``, ``isbn``, ``pdf`` or ``bibtex``. A
+    ``doi:``, ``arxiv:`` or ``isbn:`` prefix says which one it is.
+    """
+    from bibtui.bib.library import _DOI_SHAPE_RE
+    from bibtui.utils.doi import normalize_doi
+    from bibtui.utils.isbn import normalize_isbn
+
+    text = source.strip()
+    if text == "-":
+        return "bibtex", "-"
+    path = Path(text).expanduser()
+    if path.is_file():
+        return ("pdf" if path.suffix.lower() == ".pdf" else "bibtex"), str(path)
+
+    explicit = _EXPLICIT_PREFIX_RE.match(text)
+    kind = explicit.group(1).lower() if explicit else None
+    value = explicit.group(2).strip() if explicit else text
+    if kind in (None, "doi"):
+        doi = normalize_doi(value, lower=False)
+        if _DOI_SHAPE_RE.match(doi):
+            return "doi", doi
+    if kind in (None, "arxiv"):
+        m = _ARXIV_ID_RE.match(value if kind is None else f"arxiv:{value}")
+        if m:
+            return "arxiv", m.group(1)
+    if kind in (None, "isbn") and normalize_isbn(value):
+        return "isbn", value
+    if kind:
+        raise click.BadParameter(f"not a valid {kind}: {value!r}", param_hint="SOURCE")
+    if path.suffix.lower() in (".pdf", ".bib"):
+        raise click.BadParameter(f"no such file: {text}", param_hint="SOURCE")
+    raise click.BadParameter(
+        f"{text!r} is not a DOI, arXiv id, ISBN, PDF or .bib file", param_hint="SOURCE"
+    )
+
+
+def _fetch_identifier(kind: str, value: str) -> BibEntry:
+    from bibtui.bib.arxiv import fetch_by_arxiv_id
+    from bibtui.bib.doi import fetch_by_doi
+    from bibtui.bib.isbn import fetch_by_isbn
+
+    fetch = {"doi": fetch_by_doi, "arxiv": fetch_by_arxiv_id, "isbn": fetch_by_isbn}
+    return fetch[kind](value)
+
+
+def _read_bibtex(value: str) -> list[BibEntry]:
+    """The entries of the .bib file *value*, or of standard input for ``-``."""
+    if value == "-":
+        return parser.bibtex_str_to_entries(click.get_text_stream("stdin").read())
+    return _quiet_parse(lambda: parser.load_library(value)[0])
+
+
+def _quiet_parse(load):
+    """Run *load* with bibtexparser's own error logging silenced."""
+    log = logging.getLogger("bibtexparser")
+    level = log.level
+    log.setLevel(logging.CRITICAL)
+    try:
+        return load()
+    finally:
+        log.setLevel(level)
+
+
+class _Importer:
+    """Adds entries to *entries* the way the TUI's Import does, one at a time."""
+
+    def __init__(
+        self,
+        entries: list[BibEntry],
+        *,
+        base_dir: str,
+        keywords: list[str],
+        dry_run: bool,
+    ) -> None:
+        from bibtui.pdf.import_scan import entry_identity_keys
+
+        self.entries = entries
+        self.base_dir = base_dir
+        self.keywords = keywords
+        self.dry_run = dry_run
+        self.changed = False
+        # Identity (DOI, arXiv DOI, ISBN) → entry, for PDF import's checks.
+        self.existing: dict[str, BibEntry] = {}
+        for e in entries:
+            for identity in entry_identity_keys(e):
+                self.existing.setdefault(identity, e)
+        self.seen: set[str] = set()
+
+    def _remember(self, entry: BibEntry) -> None:
+        from bibtui.pdf.import_scan import entry_identity_keys
+
+        for identity in entry_identity_keys(entry):
+            self.existing.setdefault(identity, entry)
+            self.seen.add(identity)
+
+    def add(
+        self, entry: BibEntry, result: dict, *, key: str | None, pdf: str | None
+    ) -> None:
+        """Add *entry* (unless it is already there) and update *result*."""
+        from bibtui.bib.library import _normalized_title, prepare_import
+
+        existing = _find_existing(entry, self.entries) or next(
+            (
+                e
+                for e in self.entries
+                if e.key == entry.key
+                and _normalized_title(e.title) == _normalized_title(entry.title)
+            ),
+            None,
+        )
+        if existing is not None:
+            result.update(status="already_present", key=existing.key)
+            result["title"] = existing.title_plain
+            if pdf and not existing.file:
+                self._link(Path(pdf), existing, result)
+                if result["status"] != "failed":
+                    result["status"] = "linked"
+            return
+        if key:
+            entry.key = key.strip()
+        proposed_key = entry.key
+        error = prepare_import(entry, self.entries)
+        if error:
+            result.update(status="failed", message=error)
+            return
+        tag_entry(entry, self.keywords)
+        if pdf:
+            self._link(Path(pdf), entry, result)
+            if result.get("status") == "failed":
+                return
+        self.entries.append(entry)
+        self._remember(entry)
+        self.changed = True
+        result.update(status="added", key=entry.key, title=entry.title_plain)
+        if entry.key != proposed_key:
+            result["renamed_from"] = proposed_key
+
+    def _link(self, pdf: Path, entry: BibEntry, result: dict) -> None:
+        try:
+            _link_pdf(pdf, entry, self.base_dir, self.dry_run)
+        except click.ClickException as e:
+            result.update(status="failed", message=e.message)
+            return
+        result["file"] = entry.file
+        self.changed = True
+
+    def import_pdf(self, path: str, result: dict) -> bool:
+        """Import the PDF *path*; whether its metadata was looked up online."""
+        from bibtui.pdf.import_scan import ImportStatus, process_pdf
+
+        row = process_pdf(path, self.existing, self.seen)
+        result.update(status=str(row.status), message=row.message)
+        if row.candidates:
+            result["candidates"] = row.candidates
+        entry = row.entry
+        if row.status == ImportStatus.MATCHED and entry is not None:
+            del result["message"]
+            self.add(entry, result, key=None, pdf=path)
+        elif row.status == ImportStatus.LINK_EXISTING and entry is not None:
+            del result["message"]
+            self._link(Path(path), entry, result)
+            if result.get("status") != "failed":
+                result.update(status="linked", key=entry.key, title=entry.title_plain)
+                self.seen.update(_identities(entry))
+        elif entry is not None:
+            result.update(key=entry.key, title=entry.title_plain)
+        return row.status in (ImportStatus.MATCHED, ImportStatus.LOOKUP_FAILED)
+
+
+def _identities(entry: BibEntry) -> list[str]:
+    from bibtui.pdf.import_scan import entry_identity_keys
+
+    return entry_identity_keys(entry)
+
+
+@click.command(
+    "import", short_help="Import entries from DOIs, arXiv ids, ISBNs, PDFs, .bib files."
+)
+@BIB_FILE
+@click.argument("sources", nargs=-1, required=True)
+@click.option("--keywords", metavar="KW,...", help="Keywords for the new entries.")
+@click.option(
+    "--key", help="Cite key for the new entry (with one DOI, arXiv id, ISBN or entry)."
+)
 @click.option(
     "--pdf",
     type=click.Path(exists=True, dir_okay=False),
-    help="A PDF of the work; it is moved into the PDF directory and linked.",
+    help="A PDF of the work (with one DOI, arXiv id, ISBN or entry); it is moved "
+    "into the PDF directory and linked.",
 )
 @PDF_DIR_OPTION
 @DRY_RUN_OPTION
 @JSON_OPTION
-def add_cmd(
+def import_cmd(
     bib_file: str,
-    doi: str | None,
-    arxiv: str | None,
-    isbn: str | None,
-    bibtex,
-    key: str | None,
+    sources: tuple[str, ...],
     keywords: str | None,
+    key: str | None,
     pdf: str | None,
     pdf_dir: str | None,
     dry_run: bool,
     as_json: bool,
 ) -> None:
-    """Add one entry to BIB_FILE, fetched by identifier or given as BibTeX.
+    """Import entries into BIB_FILE from DOIs, arXiv ids, ISBNs, PDFs or .bib files.
 
-    Give exactly one of --doi, --arxiv, --isbn or --bibtex. An entry already
-    in the library (same DOI, arXiv id or ISBN) is not added again: the exit
-    status is 4 and the existing key is printed. A taken cite key gets a
-    suffix (Smith2020a).
+    Each SOURCE is recognised by its form: a DOI (10.… or a doi.org link), an
+    arXiv id (2101.00001, hep-th/9711200), an ISBN, a PDF file, a .bib file,
+    or - for BibTeX on standard input. A doi:, arxiv: or isbn: prefix says
+    which it is. Like the TUI's Import, metadata is fetched online, and a
+    PDF's DOI, arXiv id or ISBN is found in the PDF; imported PDFs are moved
+    into the PDF directory and linked.
+
+    A work already in the library (same DOI, arXiv id or ISBN, or same cite
+    key and title) is not added again. A taken cite key gets a letter
+    (Smith2020a). Statuses: added, linked (a PDF linked to an entry that had
+    none), already_present, ambiguous (a PDF naming several DOIs),
+    no_identifier, not_found, lookup_failed, invalid, failed. Exit status 1
+    unless every source was added, linked or already present.
 
     \b
     Examples:
-      bibtui add refs.bib --doi 10.5194/tc-15-1-2021 --keywords firn
-      bibtui add refs.bib --arxiv 2101.00001 --pdf ~/Downloads/paper.pdf
-      pbpaste | bibtui add refs.bib --bibtex -
+      bibtui import refs.bib 10.5194/tc-15-1-2021 --keywords firn
+      bibtui import refs.bib 2101.00001 978-0-12-369461-4
+      bibtui import refs.bib ~/Downloads/*.pdf --dry-run
+      bibtui import refs.bib 10.1000/xyz --pdf ~/Downloads/paper.pdf
+      bibtui import refs.bib colleague.bib
+      printf '%s' "$BIBTEX" | bibtui import refs.bib -
     """
-    sources = {"doi": doi, "arxiv": arxiv, "isbn": isbn, "bibtex": bibtex}
-    given = [name for name, value in sources.items() if value]
-    if len(given) != 1:
-        raise click.UsageError("give exactly one of --doi, --arxiv, --isbn, --bibtex")
-    base_dir = _pdf_dir(pdf_dir, required=bool(pdf) and not dry_run)
-
-    entry = _fetch_entry(given[0], sources[given[0]])
-    if key:
-        entry.key = key.strip()
-    entries = _load(bib_file)
-    existing = _find_existing(entry, entries)
-    if existing is not None:
-        raise CliError(
-            f"already in the library as {existing.key}",
-            EXIT_DUPLICATE,
-            status="duplicate",
-            key=existing.key,
-        )
-
-    from bibtui.bib.library import prepare_import
-
-    proposed_key = entry.key
-    error = prepare_import(entry, entries)
-    if error:
-        _fail(EXIT_DUPLICATE, error)
-    tag_entry(entry, split_keywords(keywords or ""))
-    if pdf:
-        _link_pdf(Path(pdf), entry, base_dir, dry_run)
-    entries.append(entry)
-    _write(entries, bib_file, dry_run, True)
-
-    if as_json:
-        out = {"dry_run": dry_run, "status": "added", "entry": entry_to_dict(entry)}
-        if entry.key != proposed_key:
-            out["renamed_from"] = proposed_key
-        _print_json(out)
-    else:
-        renamed = (
-            f" (key {proposed_key} was taken)" if entry.key != proposed_key else ""
-        )
-        click.echo(f"Added {entry.key}{renamed}: {entry.title_plain}")
-        if entry.file:
-            click.echo(f"PDF: {entry.file}")
-        _dry_run_note(dry_run)
-
-
-@click.command("import-pdf")
-@BIB_FILE
-@click.argument(
-    "pdfs", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False)
-)
-@PDF_DIR_OPTION
-@DRY_RUN_OPTION
-@JSON_OPTION
-def import_pdf_cmd(
-    bib_file: str,
-    pdfs: tuple[str, ...],
-    pdf_dir: str | None,
-    dry_run: bool,
-    as_json: bool,
-) -> None:
-    """Add PDFs to BIB_FILE: find each one's DOI, arXiv id or ISBN, fetch its
-    metadata, and move the PDF into the PDF directory, linked to its entry.
-
-    A PDF of a work already in the library is linked to that entry if it has
-    no PDF yet, and otherwise reported as already present. PDFs with no
-    identifier or several DOIs are reported and left where they are; for
-    those, find the DOI and use `bibtui add --doi DOI --pdf FILE`.
-
-    Exit status 1 if any PDF could not be imported.
-
-    \b
-    Example:
-      bibtui import-pdf refs.bib ~/Downloads/*.pdf --json
-    """
-    from bibtui.bib.library import prepare_import
-    from bibtui.pdf.import_scan import ImportStatus, entry_identity_keys, process_pdf
-
+    classified = [(source, *_classify_source(source)) for source in sources]
+    if sum(1 for _, kind, value in classified if value == "-") > 1:
+        raise click.BadParameter("- can be given only once", param_hint="SOURCE")
+    if key or pdf:
+        option = "--key" if key else "--pdf"
+        if len(classified) != 1 or classified[0][1] == "pdf":
+            raise click.UsageError(
+                f"{option} needs exactly one DOI, arXiv id, ISBN or BibTeX entry"
+            )
+    needs_pdf_dir = bool(pdf) or any(kind == "pdf" for _, kind, _ in classified)
+    base_dir = _pdf_dir(pdf_dir, required=needs_pdf_dir and not dry_run)
     # pypdf logs its own warnings about damaged files ("invalid pdf header");
     # each file's status already says what went wrong.
     logging.getLogger("pypdf").setLevel(logging.ERROR)
-    base_dir = _pdf_dir(pdf_dir, required=not dry_run)
+
     entries = _load(bib_file)
-    existing: dict[str, BibEntry] = {}
-    for e in entries:
-        for identity in entry_identity_keys(e):
-            existing.setdefault(identity, e)
-    seen: set[str] = set()
-    results = []
-    changed = False
-
-    for index, path in enumerate(pdfs):
-        row = process_pdf(path, existing, seen)
-        result = {
-            "pdf": path,
-            "status": str(row.status),
-            "key": "",
-            "message": row.message,
-        }
-        if row.candidates:
-            result["candidates"] = row.candidates
-        entry = row.entry
-        if row.status in (ImportStatus.MATCHED, ImportStatus.LINK_EXISTING) and entry:
-            if row.status == ImportStatus.MATCHED:
-                error = prepare_import(entry, entries)
-                if error:
-                    result.update(status="failed", message=error)
-                    results.append(result)
-                    continue
+    importer = _Importer(
+        entries,
+        base_dir=base_dir,
+        keywords=split_keywords(keywords or ""),
+        dry_run=dry_run,
+    )
+    online = sum(1 for _, kind, _ in classified if kind != "bibtex")
+    looked_up = 0
+    results: list[dict] = []
+    for source, kind, value in classified:
+        if kind != "bibtex":
+            if looked_up:
+                time.sleep(_LOOKUP_PAUSE_SECONDS)
+            looked_up += 1
+            if online > 1:
+                click.echo(f"[{looked_up}/{online}] {source}", err=True)
+        if kind == "pdf":
+            result = {"source": source, "kind": kind, "status": "", "key": ""}
+            importer.import_pdf(value, result)
+            results.append(result)
+        elif kind == "bibtex":
+            results += _import_bibtex(importer, source, value, key=key, pdf=pdf)
+        else:
+            result = {"source": source, "kind": kind, "status": "", "key": ""}
             try:
-                _link_pdf(Path(path), entry, base_dir, dry_run)
-            except click.ClickException as e:
-                result.update(status="failed", message=e.message)
-                results.append(result)
-                continue
-            if row.status == ImportStatus.MATCHED:
-                entries.append(entry)
-                result["status"] = "added"
+                entry = _fetch_identifier(kind, value)
+            except LookupError as e:
+                result.update(status="not_found", message=str(e))
+            except ValueError as e:  # an invalid ISBN
+                result.update(status="invalid", message=str(e))
+            except Exception as e:  # noqa: BLE001 — httpx, or httpx2 from habanero
+                result.update(
+                    status="lookup_failed", message=f"could not fetch metadata: {e}"
+                )
             else:
-                result["status"] = "linked"
-            seen.update(entry_identity_keys(entry))
-            result["key"] = entry.key
-            result["file"] = entry.file
-            changed = True
-        elif entry is not None:
-            result["key"] = entry.key
-        results.append(result)
-        looked_up = row.status in (ImportStatus.MATCHED, ImportStatus.LOOKUP_FAILED)
-        if looked_up and index < len(pdfs) - 1:
-            time.sleep(_LOOKUP_PAUSE_SECONDS)
+                importer.add(entry, result, key=key, pdf=pdf)
+            results.append(result)
 
-    _write(entries, bib_file, dry_run, changed)
+    _write(entries, bib_file, dry_run, importer.changed)
     if as_json:
         _print_json({"dry_run": dry_run, "results": results})
     else:
         for r in results:
-            detail = r["key"] or r["message"]
+            detail = r.get("key") or r.get("message", "")
             if r.get("candidates"):
                 detail += " " + ", ".join(r["candidates"])
-            click.echo(f"{r['status']}\t{Path(r['pdf']).name}\t{detail}")
+            if r.get("renamed_from"):
+                detail += f" (key {r['renamed_from']} was taken)"
+            click.echo(f"{r['status']}\t{r['source']}\t{detail}")
         _dry_run_note(dry_run)
-    ok = {"added", "linked", str(ImportStatus.ALREADY_PRESENT)}
-    if any(r["status"] not in ok for r in results):
+    if any(r["status"] not in _IMPORT_OK for r in results):
         sys.exit(EXIT_FAILED)
 
 
-@click.command("fill")
-@BIB_FILE
-@click.argument("keys", nargs=-1)
-@click.option(
-    "--fields",
-    "fill_fields",
-    required=True,
-    metavar="FIELD,...",
-    help="Fields to fill, or 'all': abstract, title, author, year, journal, "
-    "volume, number, pages, publisher, url.",
-)
-@click.option("--query", help="Only entries matching this search query.")
-@click.option(
-    "--all",
-    "fill_all",
-    is_flag=True,
-    help="Every entry in the file (needed when no KEYS or --query are given).",
-)
-@DRY_RUN_OPTION
-@JSON_OPTION
-def fill_cmd(
-    bib_file: str,
-    keys: tuple[str, ...],
-    fill_fields: str,
-    query: str | None,
-    fill_all: bool,
-    dry_run: bool,
-    as_json: bool,
-) -> None:
-    """Fill in missing fields of entries in BIB_FILE from their DOI.
+def _import_bibtex(
+    importer: _Importer, source: str, value: str, *, key: str | None, pdf: str | None
+) -> list[dict]:
+    """Import every entry of a .bib file (or standard input); one result each."""
+    try:
+        new_entries = _read_bibtex(value)
+    except Exception as e:  # noqa: BLE001 — bibtexparser raises many kinds
+        return [
+            {
+                "source": source,
+                "kind": "bibtex",
+                "status": "invalid",
+                "key": "",
+                "message": f"could not read BibTeX: {e}",
+            }
+        ]
+    if not new_entries:
+        return [
+            {
+                "source": source,
+                "kind": "bibtex",
+                "status": "invalid",
+                "key": "",
+                "message": "no BibTeX entry found",
+            }
+        ]
+    if (key or pdf) and len(new_entries) > 1:
+        option = "--key" if key else "--pdf"
+        raise click.UsageError(
+            f"{option} needs exactly one entry; {source} has {len(new_entries)}"
+        )
+    results = []
+    for entry in new_entries:
+        result = {"source": source, "kind": "bibtex", "status": "", "key": entry.key}
+        importer.add(entry, result, key=key, pdf=pdf)
+        results.append(result)
+    return results
 
-    Looks up each entry's DOI (CrossRef or doi.org; abstracts also from
-    OpenAlex) and copies the requested fields the entry doesn't have yet.
-    A field that already has a value is never changed. Give KEYS, --query
-    or --all; each entry that lacks one of the fields is looked up, one
-    after another, with progress on stderr.
 
-    Statuses: filled, nothing_found (no source had it), no_doi, not_found
-    (the DOI is unknown), failed (network). Exit status 1 if any lookup
-    failed or a DOI was unknown.
+# ── Change: edit ───────────────────────────────────────────────────────────
 
-    \b
-    Examples:
-      bibtui fill refs.bib Smith2020 Jones2015 --fields abstract
-      bibtui fill refs.bib --query 'k:albedo' --fields abstract,pages --dry-run
-      bibtui fill refs.bib --all --fields all --json
-    """
+# Fields edit stores somewhere else than the field of the same name, with
+# what they accept.
+_SPECIAL_SET_FIELDS = {
+    "rating": "0 to 5",
+    "read_state": "to-read, skimmed, read or empty",
+    "urgency": "high, medium, low or unset",
+}
+# Other names for them: JabRef's field names.
+_FIELD_ALIASES = {"priority": "urgency", "readstatus": "read_state"}
+_FIELD_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+
+
+def _parse_edit_items(
+    items: tuple[str, ...], stdin_field: str | None
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Split ``edit``'s arguments into cite keys and ``(field, value)`` pairs."""
+    keys: list[str] = []
+    pairs: list[tuple[str, str]] = []
+    for item in items:
+        name, sep, value = item.partition("=")
+        if sep:
+            pairs.append((name.strip().lower(), value.strip()))
+        else:
+            keys.append(item)
+    if stdin_field:
+        pairs.append(
+            (stdin_field.strip().lower(), click.get_text_stream("stdin").read().strip())
+        )
+    checked = []
+    for name, value in pairs:
+        name = _FIELD_ALIASES.get(name, name)
+        if name in ("key", "id", "entrytype"):
+            raise click.BadParameter(
+                "the cite key can't be changed with edit; change it in the TUI",
+                param_hint="FIELD=VALUE",
+            )
+        if name == "keywords":
+            raise click.BadParameter(
+                "change keywords with `bibtui keywords edit`",
+                param_hint="FIELD=VALUE",
+            )
+        if not _FIELD_NAME_RE.match(name):
+            raise click.BadParameter(
+                f"not a field name: {name!r}", param_hint="FIELD=VALUE"
+            )
+        checked.append((name, value))
+    return keys, checked
+
+
+def _parse_fill_fields(value: str) -> list[str]:
     from bibtui.bib.library import FILLABLE_FIELDS
 
-    names = split_keywords(fill_fields)
+    names = split_keywords(value)
     if names == ["all"]:
-        names = list(FILLABLE_FIELDS)
+        return list(FILLABLE_FIELDS)
     unknown = [n for n in names if n not in FILLABLE_FIELDS]
     if unknown or not names:
         raise click.BadParameter(
             f"can't fill {', '.join(unknown) or 'nothing'}; choose from "
             f"{', '.join(FILLABLE_FIELDS)} or all",
-            param_hint="--fields",
+            param_hint="--fill",
         )
-    if not (keys or query or fill_all):
+    return names
+
+
+@click.command("edit", short_help="Set fields, or fill them in from the DOI.")
+@BIB_FILE
+@click.argument("items", nargs=-1, metavar="[KEY...] [FIELD=VALUE...]")
+@click.option("--query", help="Edit the entries matching this search query.")
+@click.option("--all", "edit_all", is_flag=True, help="Edit every entry in the file.")
+@click.option(
+    "--fill",
+    "fill_fields",
+    metavar="FIELD,...",
+    help="Fill in these fields, if missing, from each entry's DOI, or 'all': "
+    "abstract, title, author, year, journal, volume, number, pages, publisher, url.",
+)
+@click.option(
+    "--stdin",
+    "stdin_field",
+    metavar="FIELD",
+    help="Read FIELD's value from standard input (for long text; one entry only).",
+)
+@DRY_RUN_OPTION
+@JSON_OPTION
+def edit_cmd(
+    bib_file: str,
+    items: tuple[str, ...],
+    query: str | None,
+    edit_all: bool,
+    fill_fields: str | None,
+    stdin_field: str | None,
+    dry_run: bool,
+    as_json: bool,
+) -> None:
+    """Change fields of entries in BIB_FILE: set them, or fill them in from the DOI.
+
+    Choose the entries with cite keys, --query or --all (with keys and
+    --query, the keys that match). Then:
+
+    \b
+    FIELD=VALUE    stores VALUE as written, as BibTeX (LaTeX stays as it is).
+                   FIELD= with nothing after it removes the field, and type=
+                   changes the entry type. read_state (to-read, skimmed, read),
+                   urgency (high, medium, low, unset) and rating (0-5) are
+                   checked, as in the TUI.
+    --fill FIELDS  looks up each entry's DOI (CrossRef or doi.org; abstracts
+                   also from OpenAlex) and fills in the fields it doesn't have
+                   yet. A field that has a value is never changed.
+
+    Values you give are set first, so a corrected DOI is used to fill. The
+    cite key can't be changed here; keywords are changed with
+    `bibtui keywords edit`. A value that would break the file is refused.
+
+    Fill statuses: filled, nothing_found (no source had it), complete,
+    no_doi, not_found (the DOI is unknown), failed (network). Exit status 1
+    if any lookup failed or a DOI was unknown.
+
+    \b
+    Examples:
+      bibtui edit refs.bib Smith2020 year=2021 urgency=high rating=4
+      bibtui edit refs.bib --query 'k:albedo' read_state=read --dry-run
+      bibtui edit refs.bib --query 'NOT ab:*' --fill abstract
+      bibtui edit refs.bib Smith2020 doi=10.5194/tc-15-1-2021 --fill all
+      cat abstract.txt | bibtui edit refs.bib Smith2020 --stdin abstract
+    """
+    keys, pairs = _parse_edit_items(items, stdin_field)
+    names = _parse_fill_fields(fill_fields) if fill_fields is not None else []
+    if not pairs and not names:
+        raise click.UsageError("give FIELD=VALUE, --stdin FIELD or --fill FIELDS")
+    if not (keys or query or edit_all):
         # An empty key list from a failed search must not mean the whole
-        # library: that is minutes of lookups nobody asked for.
+        # library.
         raise click.UsageError(
             "give cite keys, --query QUERY, or --all for every entry"
         )
-    if keys and fill_all:
+    if keys and edit_all:
         raise click.UsageError("give cite keys or --all, not both")
+    if stdin_field and (len(keys) != 1 or query or edit_all):
+        raise click.UsageError("--stdin needs exactly one cite key")
     matcher = _compile_query(query) if query else None
     entries = _load(bib_file)
     by_key = {e.key: e for e in entries}
@@ -738,21 +1008,75 @@ def fill_cmd(
     if matcher is not None:
         targets = [e for e in targets if matcher(e)]
 
-    results, summary = _fill_entries(targets, names, report_all=bool(keys))
-    _write(entries, bib_file, dry_run, summary["filled"] > 0)
+    changed = _set_fields(targets, pairs) if pairs else []
+    fill: dict | None = None
+    if names:
+        results, summary = _fill_entries(targets, names, report_all=bool(keys))
+        fill = {"summary": summary, "results": results}
+    filled = bool(fill and fill["summary"]["filled"])
+    _write(entries, bib_file, dry_run, bool(changed) or filled)
 
     if as_json:
-        _print_json({"dry_run": dry_run, "summary": summary, "results": results})
+        out: dict = {"dry_run": dry_run, "changed": changed}
+        if fill is not None:
+            out["fill"] = fill
+        _print_json(out)
     else:
-        for r in results:
-            detail = ", ".join(r.get("fields", {})) or r.get("message", "")
-            click.echo(f"{r['status']}\t{r['key']}\t{detail}")
-        click.echo(
-            ", ".join(f"{n} {status}" for status, n in summary.items() if n), err=True
-        )
+        for item in changed:
+            for name, change in item["fields"].items():
+                click.echo(
+                    f"{item['key']}\t{name}: {_short(change['old'])} → "
+                    f"{_short(change['new'])}"
+                )
+        if pairs:
+            noun = "entry" if len(changed) == 1 else "entries"
+            click.echo(f"{len(changed)} {noun} changed", err=True)
+        if fill is not None:
+            for r in fill["results"]:
+                detail = ", ".join(r.get("fields", {})) or r.get("message", "")
+                click.echo(f"{r['status']}\t{r['key']}\t{detail}")
+            click.echo(
+                "fill: "
+                + (
+                    ", ".join(f"{n} {s}" for s, n in fill["summary"].items() if n)
+                    or "no entries"
+                ),
+                err=True,
+            )
         _dry_run_note(dry_run)
-    if summary["failed"] or summary["not_found"]:
+    if fill and (fill["summary"]["failed"] or fill["summary"]["not_found"]):
         sys.exit(EXIT_FAILED)
+
+
+def _set_fields(targets: list[BibEntry], pairs: list[tuple[str, str]]) -> list[dict]:
+    """Set *pairs* on every entry of *targets*; the entries that changed.
+
+    If any entry would no longer be valid BibTeX, every entry is restored
+    and the command fails, so nothing is written.
+    """
+    import copy
+
+    before = {id(e): copy.deepcopy(e) for e in targets}
+    changed: list[dict] = []
+    try:
+        for entry in targets:
+            fields: dict[str, dict[str, str]] = {}
+            for name, value in pairs:
+                old, new = _set_field(entry, name, value)
+                if old != new:
+                    fields[name] = {"old": old, "new": new}
+            if fields and not _serializable(entry):
+                _fail(
+                    EXIT_USAGE,
+                    "these values would break the .bib file (unbalanced braces?)",
+                )
+            if fields:
+                changed.append({"key": entry.key, "fields": fields})
+    except click.ClickException:
+        for entry in targets:
+            entry.__dict__.update(before[id(entry)].__dict__)
+        raise
+    return changed
 
 
 def _fill_entries(
@@ -822,105 +1146,6 @@ def _fill_entries(
     return results, summary
 
 
-# Fields set stores somewhere else than the field of the same name, with
-# what they accept.
-_SPECIAL_SET_FIELDS = {
-    "rating": "0 to 5",
-    "read_state": "to-read, skimmed, read or empty",
-    "priority": "high, medium, low or unset",
-}
-_FIELD_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
-
-
-@click.command("set")
-@BIB_FILE
-@click.argument("key")
-@click.argument("assignments", nargs=-1, metavar="FIELD=VALUE...")
-@click.option(
-    "--stdin",
-    "stdin_field",
-    metavar="FIELD",
-    help="Read FIELD's value from standard input (for long text).",
-)
-@DRY_RUN_OPTION
-@JSON_OPTION
-def set_cmd(
-    bib_file: str,
-    key: str,
-    assignments: tuple[str, ...],
-    stdin_field: str | None,
-    dry_run: bool,
-    as_json: bool,
-) -> None:
-    """Set fields of the entry KEY in BIB_FILE.
-
-    Each FIELD=VALUE stores VALUE as written, as BibTeX (LaTeX stays as it
-    is); FIELD= with nothing after it removes the field. `type` changes the
-    entry type. rating (0-5), read_state (to-read, skimmed, read) and
-    priority (high, medium, low, unset) are checked. The cite key can't be
-    changed here. Use `tag` for keywords.
-
-    \b
-    Examples:
-      bibtui set refs.bib Navari2018 year=2018
-      bibtui set refs.bib Smith2020 read_state=read rating=4
-      bibtui set refs.bib Smith2020 doi=10.1000/xyz note=
-      cat abstract.txt | bibtui set refs.bib Smith2020 --stdin abstract
-    """
-    pairs: list[tuple[str, str]] = []
-    for item in assignments:
-        name, sep, value = item.partition("=")
-        if not sep:
-            raise click.BadParameter(
-                f"expected FIELD=VALUE, got {item!r}", param_hint="FIELD=VALUE"
-            )
-        pairs.append((name.strip().lower(), value.strip()))
-    if stdin_field:
-        pairs.append(
-            (stdin_field.strip().lower(), click.get_text_stream("stdin").read().strip())
-        )
-    if not pairs:
-        raise click.UsageError("give FIELD=VALUE or --stdin FIELD")
-    for name, _ in pairs:
-        if name in ("key", "id", "entrytype"):
-            raise click.BadParameter(
-                "the cite key can't be changed with set; edit it in the TUI",
-                param_hint="FIELD=VALUE",
-            )
-        if not _FIELD_NAME_RE.match(name):
-            raise click.BadParameter(
-                f"not a field name: {name!r}", param_hint="FIELD=VALUE"
-            )
-
-    entries = _load(bib_file)
-    by_key = {e.key: e for e in entries}
-    if key not in by_key:
-        _fail(EXIT_NOT_FOUND, _missing_keys_message([key], by_key))
-    entry = by_key[key]
-
-    import copy
-
-    before = copy.deepcopy(entry)
-    changed: dict[str, dict[str, str]] = {}
-    for name, value in pairs:
-        old, new = _set_field(entry, name, value)
-        if old != new:
-            changed[name] = {"old": old, "new": new}
-    if changed and not _serializable(entry):
-        entry.__dict__.update(before.__dict__)
-        _fail(EXIT_USAGE, "these values would break the .bib file (unbalanced braces?)")
-    _write(entries, bib_file, dry_run, bool(changed))
-
-    if as_json:
-        _print_json({"dry_run": dry_run, "key": key, "changed": changed})
-    else:
-        for name, change in changed.items():
-            click.echo(f"{name}: {_short(change['old'])} → {_short(change['new'])}")
-        if not changed:
-            click.echo("nothing changed", err=True)
-        _dry_run_note(dry_run)
-
-
 def _short(value: str, width: int = 60) -> str:
     if not value:
         return "(empty)"
@@ -946,13 +1171,13 @@ def _set_field(entry: BibEntry, name: str, value: str) -> tuple[str, str]:
             )
         old, entry.read_state = entry.read_state, value
         return old, value
-    if name == "priority":
+    if name == "urgency":
         by_label = {label: n for n, label in PRIORITY_LABELS.items()}
         number = by_label.get(value.lower() or "unset")
         if number is None:
             raise click.BadParameter(
-                f"{value!r}; use {_SPECIAL_SET_FIELDS['priority']}",
-                param_hint="priority",
+                f"{value!r}; use {_SPECIAL_SET_FIELDS['urgency']}",
+                param_hint="urgency",
             )
         old = PRIORITY_LABELS[entry.priority]
         entry.priority = number
@@ -1039,8 +1264,8 @@ def _pdf_dir(option: str | None, *, required: bool) -> str:
     base_dir = load_config().pdf_base_dir
     if required and not base_dir:
         raise click.UsageError(
-            "no PDF directory: pass --pdf-dir, or set the PDF base directory "
-            "in the TUI's settings"
+            "no PDF directory: pass --pdf-dir, or set one with "
+            "`bibtui settings pdf_base_dir=DIR`"
         )
     return base_dir
 
@@ -1061,29 +1286,6 @@ def _link_pdf(src: Path, entry: BibEntry, base_dir: str, dry_run: bool) -> None:
     entry.file = format_jabref_path(str(dest), base_dir)
 
 
-def _fetch_entry(source: str, value) -> BibEntry:
-    """The entry for ``--doi``, ``--arxiv``, ``--isbn`` or ``--bibtex``."""
-    if source == "bibtex":
-        try:
-            return parser.bibtex_str_to_entry(value.read())
-        except ValueError as e:
-            _fail(EXIT_USAGE, str(e))
-
-    from bibtui.bib.arxiv import fetch_by_arxiv_id
-    from bibtui.bib.doi import fetch_by_doi
-    from bibtui.bib.isbn import fetch_by_isbn
-
-    fetch = {"doi": fetch_by_doi, "arxiv": fetch_by_arxiv_id, "isbn": fetch_by_isbn}
-    try:
-        return fetch[source](value.strip())
-    except LookupError as e:
-        _fail(EXIT_NOT_FOUND, str(e))
-    except ValueError as e:  # an invalid ISBN
-        _fail(EXIT_USAGE, str(e))
-    except Exception as e:  # noqa: BLE001 — httpx, or httpx2 from newer habanero
-        _fail(EXIT_NETWORK, f"could not fetch metadata: {e}")
-
-
 def _find_existing(entry: BibEntry, entries: list[BibEntry]) -> BibEntry | None:
     """The entry of *entries* for the same work (same DOI, arXiv id or ISBN)."""
     from bibtui.pdf.import_scan import entry_identity_keys
@@ -1094,6 +1296,158 @@ def _find_existing(entry: BibEntry, entries: list[BibEntry]) -> BibEntry | None:
     return next(
         (e for e in entries if wanted.intersection(entry_identity_keys(e))), None
     )
+
+
+# ── Other: settings ────────────────────────────────────────────────────────
+
+# What each setting holds, by its name in config (see SETTINGS_FIELDS).
+_SETTING_KINDS = {
+    "pdf_base_dir": "dir",
+    "pdf_download_dir": "dir",
+    "unpaywall_email": "email",
+    "openalex_api_key": "secret",
+    "auto_fetch_pdf": "bool",
+    "check_for_updates": "bool",
+    "default_citation_style": "style",
+}
+_TRUE = {"true", "yes", "on", "1"}
+_FALSE = {"false", "no", "off", "0"}
+
+
+def _citation_styles() -> list[str]:
+    """The CSL styles in ~/.config/bibtui/csl, by key (file name)."""
+    from bibtui.utils.config import csl_dir, ensure_csl_styles
+
+    ensure_csl_styles()
+    return sorted(p.stem for p in csl_dir().glob("*.csl"))
+
+
+def _setting_value(name: str, raw: str):
+    """*raw* checked and converted for the setting *name*."""
+    kind = _SETTING_KINDS[name]
+    value = raw.strip()
+    if kind == "bool":
+        if value.lower() in _TRUE:
+            return True
+        if value.lower() in _FALSE:
+            return False
+        raise click.BadParameter(f"{value!r}; use true or false", param_hint=name)
+    if kind == "dir" and value:
+        # Absolute, so the TUI finds it whatever directory it is started in.
+        return str(Path(value).expanduser().resolve())
+    if kind == "email" and value and ("@" not in value or " " in value):
+        raise click.BadParameter(f"not an email address: {value!r}", param_hint=name)
+    if kind == "style":
+        styles = _citation_styles()
+        if value not in styles:
+            raise click.BadParameter(
+                f"{value!r}; installed styles: {', '.join(styles)}", param_hint=name
+            )
+    return value
+
+
+def _shown_setting(name: str, value):
+    """*value* as printed: an API key only by its last characters."""
+    if _SETTING_KINDS[name] == "secret" and value:
+        return "…" + value[-4:]
+    return value
+
+
+def _setting_text(value, empty: str = "(empty)") -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value) if value else empty
+
+
+@click.command(
+    "settings", short_help="Show or change the settings, as in the Settings dialog."
+)
+@click.argument("assignments", nargs=-1, metavar="[NAME=VALUE...]")
+@DRY_RUN_OPTION
+@JSON_OPTION
+def settings_cmd(assignments: tuple[str, ...], dry_run: bool, as_json: bool) -> None:
+    """Show the settings, or change them with NAME=VALUE.
+
+    These are the settings of the TUI's Settings dialog (Ctrl+P → Settings),
+    stored in ~/.config/bibtui/config.toml:
+
+    \b
+    pdf_base_dir            where PDFs are stored and looked up
+    pdf_download_dir        where Add PDF looks for PDFs (default ~/Downloads)
+    unpaywall_email         email for open-access lookups at Unpaywall
+    openalex_api_key        free OpenAlex API key, for more PDFs (optional)
+    auto_fetch_pdf          fetch the PDF after Import by DOI (true/false)
+    check_for_updates       check PyPI for new releases (true/false)
+    default_citation_style  style of the citation preview, e.g. apa
+
+    Directories are stored as absolute paths. NAME= with nothing after it
+    clears a text setting. The API key is printed only by its last
+    characters. An open TUI picks up the changes within a few seconds.
+
+    \b
+    Examples:
+      bibtui settings --json
+      bibtui settings pdf_base_dir=~/papers unpaywall_email=me@example.org
+      bibtui settings auto_fetch_pdf=false --dry-run
+    """
+    from bibtui.utils.config import CONFIG_PATH, load_config, save_config
+
+    pairs: list[tuple[str, str]] = []
+    for item in assignments:
+        name, sep, value = item.partition("=")
+        name = name.strip().lower()
+        if not sep:
+            raise click.BadParameter(
+                f"expected NAME=VALUE, got {item!r}", param_hint="NAME=VALUE"
+            )
+        if name not in _SETTING_KINDS:
+            raise click.BadParameter(
+                f"no setting {name!r}; choose from {', '.join(_SETTING_KINDS)}",
+                param_hint="NAME=VALUE",
+            )
+        pairs.append((name, value))
+    if dry_run and not pairs:
+        raise click.UsageError("--dry-run needs NAME=VALUE")
+
+    config = load_config()
+    changed: dict[str, dict] = {}
+    warnings: list[str] = []
+    for name, raw in pairs:
+        value = _setting_value(name, raw)
+        old = getattr(config, name)
+        if value != old:
+            setattr(config, name, value)
+            changed[name] = {
+                "old": _shown_setting(name, old),
+                "new": _shown_setting(name, value),
+            }
+        if _SETTING_KINDS[name] == "dir" and value and not Path(value).is_dir():
+            warnings.append(f"{name}: {value} does not exist yet")
+    if changed and not dry_run:
+        save_config(config)
+
+    settings = {n: _shown_setting(n, getattr(config, n)) for n in _SETTING_KINDS}
+    for warning in warnings:
+        click.echo(f"warning: {warning}", err=True)
+    if as_json:
+        out: dict = {"config_file": str(CONFIG_PATH), "settings": settings}
+        if pairs:
+            out = {"dry_run": dry_run, "changed": changed, **out}
+        if warnings:
+            out["warnings"] = warnings
+        _print_json(out)
+        return
+    if pairs:
+        for name, change in changed.items():
+            old, new = _setting_text(change["old"]), _setting_text(change["new"])
+            click.echo(f"{name}: {old} → {new}")
+        if not changed:
+            click.echo("nothing changed", err=True)
+        _dry_run_note(dry_run)
+        return
+    for name, value in settings.items():
+        click.echo(f"{name} = {_setting_text(value, empty='')}")
+    click.echo(f"(stored in {CONFIG_PATH})", err=True)
 
 
 PROJECT_OPTION = click.option(
@@ -1109,7 +1463,11 @@ def _skill_path(project: bool) -> Path:
     return project_skill_path() if project else global_skill_path()
 
 
-@click.group("skill", invoke_without_command=True)
+@click.group(
+    "skill",
+    invoke_without_command=True,
+    short_help="Print or install the skill that teaches AI agents bibtui.",
+)
 @click.option(
     "--body",
     is_flag=True,
@@ -1204,14 +1562,11 @@ def skill_status_cmd(as_json: bool) -> None:
 
 
 COMMANDS = (
-    list_cmd,
     search_cmd,
     show_cmd,
+    import_cmd,
+    edit_cmd,
     keywords_cmd,
-    tag_cmd,
-    add_cmd,
-    import_pdf_cmd,
-    fill_cmd,
-    set_cmd,
+    settings_cmd,
     skill_cmd,
 )

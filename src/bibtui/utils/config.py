@@ -38,6 +38,19 @@ class Config:
     agent_skill_hint_shown: bool = False  # the one-time "skill for Claude Code" tip
 
 
+# The fields of the Settings dialog, which ``bibtui settings`` can change
+# from the shell too. The rest of Config is the TUI's own state (layout,
+# sort order, recent files, update checks).
+SETTINGS_FIELDS = (
+    "pdf_base_dir",
+    "pdf_download_dir",
+    "unpaywall_email",
+    "openalex_api_key",
+    "auto_fetch_pdf",
+    "check_for_updates",
+    "default_citation_style",
+)
+
 DETAIL_PANEL_PERCENT_MIN = 20
 DETAIL_PANEL_PERCENT_MAX = 80
 
@@ -79,6 +92,14 @@ def ensure_csl_styles() -> None:
             shutil.copy2(src, dst)
         except OSError:
             continue
+
+
+def config_mtime() -> float | None:
+    """When config.toml was last written, or ``None`` if it doesn't exist."""
+    try:
+        return CONFIG_PATH.stat().st_mtime
+    except OSError:
+        return None
 
 
 def is_first_run() -> bool:

@@ -6,15 +6,30 @@ Codex, Cursor, …) can use them too. Ask an agent *"which papers about firn are
 in refs.bib?"*, *"add these PDFs to refs.bib"* or *"tag the papers about
 albedo with 'albedo'"*, and it can do it with these commands.
 
+The commands follow the TUI: you **find** entries, **add** them and **change**
+them.
+
+| Command | In the TUI |
+| ------- | ---------- |
+| `bibtui search FILE [QUERY]` | The search box (<kbd>s</kbd>) |
+| `bibtui show FILE KEY...` | The detail pane; `--raw` is the raw view (<kbd>v</kbd>) |
+| `bibtui import FILE SOURCE...` | Add entry (<kbd>n</kbd>) → Import by DOI, Import from PDF, Import .bib file, Paste BibTeX |
+| `bibtui edit FILE KEY... FIELD=VALUE` | Edit entry (<kbd>e</kbd>), read state (<kbd>r</kbd>), urgency (<kbd>u</kbd>), rating (<kbd>1</kbd>–<kbd>5</kbd>) |
+| `bibtui edit FILE ... --fill FIELDS` | — (fills in missing fields from the DOI) |
+| `bibtui keywords list / edit / rename / delete` | Edit keywords (<kbd>k</kbd>) |
+| `bibtui settings [NAME=VALUE...]` | Ctrl+P → Settings |
+| `bibtui [open] [FILE]` | Opens the TUI |
+| `bibtui skill` | Ctrl+P → AI agents: Install the bibtui skill |
+
 ```bash
 bibtui refs.bib                     # open the TUI, as always
 bibtui search refs.bib 'k:firn y:2015-'
 bibtui show refs.bib Smith2020
-bibtui add refs.bib --doi 10.5194/tc-15-1-2021
-bibtui import-pdf refs.bib ~/Downloads/*.pdf
-bibtui tag refs.bib Smith2020 --add firn
-bibtui fill refs.bib --fields abstract
-bibtui set refs.bib Smith2020 year=2021
+bibtui import refs.bib 10.5194/tc-15-1-2021 ~/Downloads/*.pdf
+bibtui edit refs.bib Smith2020 year=2021 urgency=high
+bibtui edit refs.bib --query 'NOT ab:*' --fill abstract
+bibtui keywords edit refs.bib Smith2020 --add firn
+bibtui settings pdf_base_dir=~/papers
 bibtui skill install                # teach Claude Code to use these commands
 ```
 
@@ -56,87 +71,118 @@ bibtui skill --body >> AGENTS.md
 
 `bibtui skill` prints the whole skill, including its header.
 
-## Reading
+
+## Finding entries
 
 | Command | What it prints |
 | ------- | -------------- |
-| `bibtui list FILE` | Every entry: cite key, year, first author, title. |
-| `bibtui search FILE QUERY` | Entries matching `QUERY`, in the [search syntax](search.md) of the TUI. `ab:` searches abstracts. `--limit N` stops after N. An unknown prefix such as `abstrct:` is an error rather than a search for that text. |
-| `bibtui show FILE KEY...` | All fields of the given entries. `--bibtex` prints the BibTeX source. |
-| `bibtui keywords FILE` | Each keyword with the number of entries using it. |
-| `bibtui open [FILE]` | Opens the TUI; the same as `bibtui [FILE]`. |
-| `bibtui skill` | The [agent skill](#teaching-your-agent-bibtui); `skill install` and `skill status` install and check it. |
+| `bibtui search FILE QUERY` | Entries matching `QUERY`, in the [search syntax](search.md) of the TUI: cite key, year, first author, title. `ab:` searches abstracts. `--limit N` stops after N. An unknown prefix such as `abstrct:` is an error rather than a search for that text. |
+| `bibtui search FILE` | Every entry. |
+| `bibtui show FILE KEY...` | All fields of the given entries. `--raw` prints the BibTeX source. |
 
-`list` and `search` take `--count` to print only the number of entries. Check
-it before printing a large result: a library of 1500 entries with abstracts is
-far more than an AI agent should read at once.
+`search` takes `--count` to print only the number of entries. Check it before
+printing a large result: a library of 1500 entries with abstracts is far more
+than an AI agent should read at once.
 
 ## Adding entries
 
 ```bash
-bibtui add refs.bib --doi 10.5194/tc-15-1-2021 --keywords firn,snow
-bibtui add refs.bib --arxiv 2101.00001
-bibtui add refs.bib --isbn 978-0-12-369461-4
-bibtui add refs.bib --bibtex citation.bib       # or '-' for standard input
+bibtui import refs.bib 10.5194/tc-15-1-2021 --keywords firn,snow
+bibtui import refs.bib 2101.00001                     # arXiv id
+bibtui import refs.bib 978-0-12-369461-4              # ISBN
+bibtui import refs.bib ~/Downloads/*.pdf              # PDFs
+bibtui import refs.bib colleague.bib                  # every entry of a .bib file
+printf '%s' "$BIBTEX" | bibtui import refs.bib -    # BibTeX from a script or agent
+bibtui import refs.bib 10.1000/xyz --pdf ~/Downloads/paper.pdf
 ```
 
-`add` fetches the metadata like [Import by DOI](importing.md) does, including
-the abstract when the publisher deposited one. A work that
-is already in the library (same DOI, arXiv id or ISBN) is not added twice: the
-command prints the existing cite key and exits with status 4. A cite key that
-is taken gets a letter (`Smith2020a`); `--key` chooses your own.
+`import` does what the TUI's **Add entry** (<kbd>n</kbd>) menu does, for any
+number of sources at once. It recognises each source by its form: a DOI
+(`10.…` or a `doi.org` link), an arXiv id (`2101.00001`, `hep-th/9711200`), an
+ISBN, a PDF, a `.bib` file, or `-` for BibTeX on standard input. Put `doi:`,
+`arxiv:` or `isbn:` in front to say which it is. A source it doesn't recognise
+stops the command before anything is looked up.
 
-`--pdf FILE` links a PDF to the new entry. Like the TUI, bibtui **moves** the PDF
-into your PDF directory and names it after the entry.
+- **DOIs, arXiv ids and ISBNs** are looked up like
+  [Import by DOI](importing.md), including the abstract when the publisher
+  deposited one.
+- **PDFs** are imported like [Import from PDF](importing.md): bibtui finds
+  each one's DOI, arXiv id or ISBN, fetches the metadata, and **moves** the PDF
+  into your PDF directory, named after its entry. A PDF of a work already in
+  the library is linked to that entry if it has no PDF yet.
+- **`.bib` files and pasted BibTeX** add every entry in them.
 
-### PDFs
+A work that is already in the library (same DOI, arXiv id or ISBN, or the same
+cite key and title) is not added twice. A cite key that is taken gets a letter
+(`Smith2020a`). With one source, `--key` chooses your own cite key, and
+`--pdf FILE` links a PDF to the new entry (or to the entry already there, if it
+has none). `--keywords` adds keywords to every new entry.
 
-```bash
-bibtui import-pdf refs.bib ~/Downloads/*.pdf
-```
-
-`import-pdf` works like [importing PDFs](importing.md) in the TUI: it finds
-each PDF's DOI, arXiv id or ISBN, fetches the metadata, and moves the PDF into
-your PDF directory, linked to its new entry. A PDF of a work already in the
-library is linked to that entry if it has no PDF yet. Each PDF gets one status:
+Each source gets one status:
 
 | Status | Meaning |
 | ------ | ------- |
-| `added` | A new entry was created and the PDF linked to it. |
-| `linked` | The PDF was linked to an existing entry that had none. |
-| `already_present` | The work is in the library with a PDF already; nothing changed. |
+| `added` | A new entry was created (and its PDF linked). |
+| `linked` | A PDF was linked to an existing entry that had none. |
+| `already_present` | The work is in the library; nothing changed. |
 | `ambiguous` | The PDF names several DOIs (listed as `candidates`). |
-| `no_identifier` | No DOI, arXiv id or ISBN was found. |
-| `lookup_failed` | The identifier was found, but its metadata could not be fetched. |
+| `no_identifier` | No DOI, arXiv id or ISBN was found in the PDF. |
+| `not_found` | Nobody knows the DOI, arXiv id or ISBN. |
+| `lookup_failed` | The metadata could not be fetched. |
+| `invalid` | The BibTeX could not be read, or has no entry. |
 | `failed` | The PDF could not be moved, or the cite key could not be resolved. |
 
 PDFs that weren't imported stay where they are, and the exit status is 1. For
 those, find the DOI (an agent can read the PDF) and run
-`bibtui add refs.bib --doi DOI --pdf FILE`.
+`bibtui import refs.bib DOI --pdf FILE`.
 
-Both commands use the PDF base directory from the TUI's settings. `--pdf-dir`
+PDFs go to the PDF base directory from the TUI's settings. `--pdf-dir`
 overrides it, but entries then point into that directory, so keep it the same
 as the setting if you also use the TUI.
 
-## Filling in and correcting entries
+## Changing entries
 
 ```bash
-bibtui fill refs.bib Smith2020 Jones2015 --fields abstract
-bibtui fill refs.bib --query 'k:albedo' --fields abstract,pages --dry-run
-bibtui fill refs.bib --query 'NOT ab:*' --fields abstract   # every entry without one
-bibtui fill refs.bib --all --fields all
+bibtui edit refs.bib Smith2020 year=2021 journal="The Cryosphere"
+bibtui edit refs.bib Smith2020 doi=10.5194/tc-15-1-2021 note=
+bibtui edit refs.bib Smith2020 read_state=read urgency=high rating=4
+bibtui edit refs.bib --query 'k:albedo' read_state=read --dry-run
+cat abstract.txt | bibtui edit refs.bib Smith2020 --stdin abstract
 ```
 
-`fill` looks up each entry's DOI and copies the fields it is missing: the
+`edit` changes fields of the entries you name. Choose them with cite keys,
+`--query` (entries matching a search), or `--all`; without any of them `edit`
+refuses to run, so an empty list of keys never means the whole library.
+
+`FIELD=VALUE` stores the value as written, as BibTeX; `field=` with nothing
+after it removes the field, and `type=` changes the entry type. `read_state`
+(`to-read`, `skimmed`, `read`), `urgency` (`high`, `medium`, `low`, `unset`;
+`priority` works too) and `rating` (0–5) are checked and stored the way the TUI
+does. A value that would break the file, such as an unbalanced brace, is
+refused, and nothing is written. The cite key can't be changed with `edit`;
+keywords are changed with `keywords edit`. `--stdin FIELD` reads a long value
+for one entry from standard input.
+
+### Filling in missing fields
+
+```bash
+bibtui edit refs.bib Smith2020 Jones2015 --fill abstract
+bibtui edit refs.bib --query 'k:albedo' --fill abstract,pages --dry-run
+bibtui edit refs.bib --query 'NOT ab:*' --fill abstract   # every entry without one
+bibtui edit refs.bib --all --fill all
+bibtui edit refs.bib Smith2020 doi=10.5194/tc-15-1-2021 --fill all
+```
+
+`--fill` looks up each entry's DOI and copies the fields it is missing: the
 abstract, title, author, year, journal, volume, number, pages, publisher or
 URL (`all` means every one of them). A field that already has a value is never
 changed. Abstracts come from CrossRef or, when the publisher didn't deposit
 one there, from [OpenAlex](https://openalex.org); they are stored as plain
-text. Give cite keys, `--query`, or `--all` for every entry; without any of
-them `fill` refuses to run, so an empty list of keys never means the whole
-library. With `--query` or `--all` it looks up only the entries that lack one
-of the fields, shows its progress on stderr, and lists only the entries it
-looked up. Each gets a status:
+text. Values you set in the same call come first, so the last example corrects
+the DOI and then fills in the entry from it.
+
+With `--query` or `--all`, only the entries that lack one of the fields are
+looked up and listed, and the progress is shown on stderr. Each gets a status:
 
 | Status | Meaning |
 | ------ | ------- |
@@ -149,34 +195,46 @@ looked up. Each gets a status:
 
 The exit status is 1 if a DOI was unknown or a lookup failed.
 
-```bash
-bibtui set refs.bib Smith2020 year=2021 journal="The Cryosphere"
-bibtui set refs.bib Smith2020 doi=10.5194/tc-15-1-2021 note=
-bibtui set refs.bib Smith2020 read_state=read priority=high rating=4
-cat abstract.txt | bibtui set refs.bib Smith2020 --stdin abstract
-```
-
-`set` changes fields of one entry. Values are stored as written, as BibTeX;
-`field=` with nothing after it removes the field, and `type=` changes the entry
-type. `read_state` (`to-read`, `skimmed`, `read`), `priority` (`high`, `medium`,
-`low`, `unset`) and `rating` (0–5) are checked and stored the way the TUI does.
-A value that would break the file, such as an unbalanced brace, is refused.
-The cite key can't be changed with `set`; keywords are changed with `tag`.
-
 ## Keywords
 
 ```bash
-bibtui keywords refs.bib                                 # what's in use
-bibtui tag refs.bib Smith2020 Jones2015 --add firn --remove todo
-bibtui keywords refs.bib --rename remote-sensing="remote sensing"
-bibtui keywords refs.bib --rename greenland=Greenland    # unify the case
-bibtui keywords refs.bib --delete todo,tmp
+bibtui keywords list refs.bib                                 # what's in use
+bibtui keywords edit refs.bib Smith2020 Jones2015 --add firn --remove todo
+bibtui keywords rename refs.bib remote-sensing "remote sensing"
+bibtui keywords rename refs.bib greenland Greenland           # unify the case
+bibtui keywords delete refs.bib todo tmp
 ```
 
-These ignore case: `tag --add greenland` doesn't add a second "Greenland", and
-`--rename greenland=Greenland` changes every spelling of it. Renaming to a
-keyword an entry already has merges the two. Entries whose keywords don't change
-are left exactly as they were.
+These work like the TUI's **Edit keywords** (<kbd>k</kbd>) and ignore case:
+`keywords edit --add greenland` doesn't add a second "Greenland", and renaming
+`greenland` to `Greenland` changes every spelling of it. Renaming to a keyword
+an entry already has merges the two. Entries whose keywords don't change are
+left exactly as they were. `bibtui keywords refs.bib` is short for
+`keywords list`.
+
+## Settings
+
+```bash
+bibtui settings --json
+bibtui settings pdf_base_dir=~/papers unpaywall_email=me@example.org
+bibtui settings openalex_api_key=KEY auto_fetch_pdf=false --dry-run
+```
+
+`settings` shows and changes the settings of the TUI's **Settings** dialog, so
+an agent can set bibtui up for you: where PDFs go (`pdf_base_dir`), where
+**Add PDF** looks for them (`pdf_download_dir`), the email for open-access
+lookups at Unpaywall (`unpaywall_email`), a free OpenAlex API key
+(`openalex_api_key`), whether to fetch the PDF after Import by DOI
+(`auto_fetch_pdf`), whether to check for updates (`check_for_updates`), and
+the citation style of the preview (`default_citation_style`, a style in
+`~/.config/bibtui/csl`; an unknown one is refused with the list of installed
+styles).
+
+Directories are stored as absolute paths; one that doesn't exist yet gives a
+warning. `NAME=` with nothing after it clears a text setting. The API key is
+only ever printed by its last four characters. If the TUI is open, it picks up
+the changes within a few seconds and keeps them. The TUI's own state (layout,
+sort order, columns, theme, recent files) can't be changed here.
 
 ## Trying a change first
 
@@ -186,8 +244,8 @@ reloads the changes by itself; see [Saving and backups](../getting-started.md#sa
 
 ## JSON output
 
-Add `--json` to any command for output a program can read. `list` and `search`
-print a summary of each entry by default; choose the fields with `--fields`:
+Add `--json` to any command for output a program can read. `search` prints a
+summary of each entry by default; choose the fields with `--fields`:
 
 ```bash
 bibtui search refs.bib 'a:smith' --json --fields key,year,abstract
@@ -195,24 +253,26 @@ bibtui search refs.bib 'a:smith' --json --fields key,year,abstract
 
 The fields are `key`, `type`, `title` (as stored, with LaTeX), `title_plain`
 (LaTeX decoded), `author`, `year`, `journal`, `doi`, `url`, `keywords` (a
-list), `abstract`, `rating`, `read_state`, `priority` and `file`. `show --json`
+list), `abstract`, `rating`, `read_state`, `urgency` and `file`. `show --json`
 prints all of them, plus `other` with the remaining BibTeX fields (`pages`,
-`volume`, …). The commands that write print `dry_run` and what changed.
+`volume`, …).
+
+The commands that write print `dry_run` and what changed: `import` a list of
+`results`, one per source (or per entry of a `.bib` file); `edit` the entries
+it `changed`, with each field's old and new value, and with `--fill` a `fill`
+object with a `summary` and per-entry `results`.
 
 With `--json`, an error is also printed on stdout, so a program always gets
-JSON: `{"status": "error", "message": "…", "exit_code": 3}`. A work already in
-the library has `"status": "duplicate"` and its `key`.
+JSON: `{"status": "error", "message": "…", "exit_code": 3}`.
 
 ## Errors and exit codes
 
-Output goes to stdout; warnings (such as entries sharing a cite key) and
-errors go to stderr.
+Output goes to stdout; progress, warnings (such as entries sharing a cite key)
+and errors go to stderr.
 
 | Exit code | Meaning |
 | --------- | ------- |
 | 0 | Success. A search that finds nothing is a success too. |
-| 1 | `import-pdf` could not import some of the PDFs; `fill` met an unknown DOI or a failed lookup. |
-| 2 | Bad usage: a missing file, an unknown option or field, an invalid query, no PDF directory. |
-| 3 | Not found: a cite key that isn't in the file (`show` still prints the others; `tag` changes nothing), or a DOI, arXiv id or ISBN nobody knows. |
-| 4 | Already in the library: same DOI, arXiv id or ISBN, or the same cite key and title. |
-| 5 | Network error while fetching metadata. |
+| 1 | `import` could not import some of the sources; `edit --fill` met an unknown DOI or a failed lookup. |
+| 2 | Bad usage: a missing file, an unknown option, field or setting, an invalid query or value, a source `import` doesn't recognise, no PDF directory. Nothing was changed. |
+| 3 | Not found: a cite key that isn't in the file (`show` still prints the others; the other commands change nothing). |

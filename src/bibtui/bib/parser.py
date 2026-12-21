@@ -540,6 +540,11 @@ def bibtex_str_to_entry(text: str) -> BibEntry:
     return _to_bib_entry(lib.entries[0])
 
 
+def bibtex_str_to_entries(text: str) -> list[BibEntry]:
+    """Parse every entry of a BibTeX string; an empty list if there are none."""
+    return [_to_bib_entry(e) for e in bibtexparser.parse_string(text).entries]
+
+
 def load(path: str) -> list[BibEntry]:
     return load_library(path)[0]
 
