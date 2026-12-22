@@ -5,11 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-### [1.3.0] - 2026-12-20
+## [1.3.1] - 2026-12-22
 
+### Fixed
 
+- **Search box: the word you are typing finds words that start with it** — since 1.3.0 search matches whole words, so typing `a:Dil` found nothing until the whole name `a:Dillon` was typed, and searching as you type looked broken. In the search box the last word now matches the start of a word (`a:Dil` finds Dillon, `t:glac` finds glacier) until you finish it with a space, a closing quote or `)`; from then on it matches whole words again, so `ice ` still doesn't find "iceberg". Saved filters and `bibtui search` are unchanged and always match whole words; use `*` there (`a:Dil*`).
 
-## Added
+## [1.3.0] - 2026-12-20
+
+### Added
 
 - **A command line for the shell, scripts and AI agents** ([#92](https://github.com/tgoelles/bib_tui/issues/92)) — bibtui's commands work on a `.bib` file without opening the TUI, and follow its words and workflow: find, add, change. `bibtui refs.bib` still opens the TUI. See the new *Command line & AI agents* guide.
   - `bibtui search refs.bib 'k:firn y:2015-'` finds entries with the TUI's search syntax (no query lists them all, `--count` counts them); `bibtui show` prints entries, `--raw` as BibTeX.

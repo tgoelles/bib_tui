@@ -222,11 +222,12 @@ class EntryList(Widget):
 
         hint = self.query_one("#search-hint", Static)
         hint.display = False
-        search = self.query_one("#search-input", Input).value.strip()
+        typed = self.query_one("#search-input", Input).value
         matcher: Matcher | None = None
-        if search:
+        if typed.strip():
             try:
-                matcher = compile_query(search)
+                # The word being typed matches word starts: "Dil" finds Dillon.
+                matcher = compile_query(typed, typing=True)
             except QueryError as error:
                 matcher = self._last_valid_search
                 hint.update(f"Invalid query: {error}. Showing the last valid result.")

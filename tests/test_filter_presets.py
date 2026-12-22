@@ -660,3 +660,20 @@ async def test_filter_edit_refuses_invalid_query() -> None:
         modal.action_save()
         await pilot.pause()
         assert results == [("Mine", "a:(smith OR jones)")]
+
+
+async def test_search_box_matches_the_word_being_typed() -> None:
+    app = BibTuiApp(BIB)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        el = app.query_one(EntryList)
+        search = app.query_one("#search-input")
+
+        search.value = "a:Dil"
+        await pilot.pause()
+        keys = {e.key for e in el.filtered_entries}
+        assert "Dillon2024" in keys
+
+        search.value = "a:Dil "  # the word is complete: whole words only
+        await pilot.pause()
+        assert "Dillon2024" not in {e.key for e in el.filtered_entries}

@@ -48,8 +48,11 @@ add a `*` when you want both.
 - Cite keys and URLs aren't prose, so `c:` and `u:` match any part
   (`c:oell`, `u:arxiv`); a `*` there is ignored.
 
-While you type, a half-written word matches nothing until it's complete
-(`gla` doesn't find "glacier"); type `gla*` to see matches early.
+In the search box, the word you are typing matches the start of words, so
+results narrow as you type: `a:Dil` finds "Dillon", `gla` finds "glacier".
+Once you finish the word with a space, a closing quote or `)`, it matches whole
+words again. Saved filters and `bibtui search` always match whole words: write
+`a:Dil*` there.
 
 ## Field prefixes
 

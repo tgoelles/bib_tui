@@ -512,3 +512,82 @@ def test_star_alone_in_journal_and_plain() -> None:
     assert not matches_query(e, "j:*")
     assert matches_query(e, "NOT j:*")
     assert matches_query(e, "*")  # a plain star: any of the searched fields
+
+
+# ---------------------------------------------------------------------------
+# Search box: the word being typed matches word starts
+# ---------------------------------------------------------------------------
+
+
+def _typed(entry: BibEntry, query: str) -> bool:
+    return compile_query(query, typing=True)(entry)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "a:Dil",
+        "Dil",
+        "author:dil",
+        "a:(smith OR dil",
+        "glacier dil",
+        't:"surface ho',  # an unclosed phrase is still being typed
+        "t:surf",
+        "ho",
+        "k:snow-alb",
+        'j:"the cry',
+    ],
+)
+def test_typing_last_word_matches_word_start(query: str) -> None:
+    e = _entry(
+        author="Dillon, Jane",
+        title="Mapping surface hoar on a glacier",
+        keywords="snow-albedo",
+        journal="The Cryosphere",
+        key="Dillon2024",
+    )
+    assert _typed(e, query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "a:Dil ",  # a space completes the word
+        "a:(Dil)",  # so does a closing parenthesis
+        'a:"Dil"',  # and a closing quote
+        "a:Dil t:mapping",  # only the last word is a prefix
+        "a:lon",  # a word start, not any part of a word
+    ],
+)
+def test_typing_completed_words_match_whole_words(query: str) -> None:
+    e = _entry(author="Dillon, Jane", title="Mapping surface hoar", key="X2024")
+    assert not _typed(e, query)
+
+
+def test_typing_only_affects_the_search_box() -> None:
+    e = _entry(author="Dillon, Jane", key="X2024")
+    assert not matches_query(e, "a:Dil")  # saved filters and the CLI
+    assert not compile_query("a:Dil")(e)
+    assert _typed(e, "a:Dil")
+
+
+@pytest.mark.parametrize(
+    ("query", "matches"),
+    [
+        ("y:201", True),  # years keep their own matching: a "*" would break it
+        ("y:2015-", True),
+        ("y:(201", True),  # also inside a group, where the field comes later
+        ("rt:4", True),
+        ("r:rea", False),  # read states are exact
+        ("c:Dil", True),  # cite keys already match any part
+    ],
+)
+def test_typing_leaves_non_text_fields_alone(query: str, matches: bool) -> None:
+    e = _entry(author="Dillon", year="2015", key="Dillon2015", rating=4)
+    assert _typed(e, query) is matches
+
+
+def test_typing_negated_last_word_excludes_word_starts() -> None:
+    e = _entry(title="Iceberg calving", key="X2024")
+    assert not _typed(e, "NOT ice")
+    assert _typed(e, "NOT ice ")
