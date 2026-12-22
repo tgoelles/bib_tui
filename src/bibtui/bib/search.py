@@ -31,6 +31,12 @@ work: an unclosed ``(`` is closed at the end, and a trailing operator or empty
 group (``a:smith OR``, ``NOT``, ``(``) is ignored. Only a query that can't be
 completed by typing more — ``OR OR``, a stray ``)``, ``()`` — raises
 :class:`QueryError`.
+
+In the search box (``compile_query(..., typing=True)``) the last word is
+matched as the start of a word while it is still being typed: ``a:Dil`` finds
+"Dillon", ``t:glac`` finds "glacier". A space, a closing quote or ``)`` after
+it completes the word, and it matches whole words again. Saved filters and the
+command line always match whole words.
 """
 
 import re
@@ -92,6 +98,8 @@ class _Token:
     kind: str
     value: str = ""
     field: str | None = None
+    # The last word of the search box, still being typed: matches word starts.
+    partial: bool = False
 
 
 def _term_token(text: str) -> _Token:
@@ -459,7 +467,11 @@ class _Parser:
         token = self._tokens[self._pos]
         self._pos += 1
         if token.kind == "term":
-            return _term_matcher(token.field or field, token.value)
+            term_field = token.field or field
+            value = token.value
+            if token.partial and term_field in _WORD_FIELDS:
+                value += "*"  # "dil" while typing finds "dillon"
+            return _term_matcher(term_field, value)
 
         # "(" or "prefix:(" — a prefix applies to the group's plain words;
         # a term with its own prefix inside the group keeps that prefix.
@@ -491,13 +503,39 @@ def unknown_prefixes(query: str) -> list[str]:
     return unknown
 
 
-def compile_query(query: str) -> Matcher:
+# Fields whose terms match whole words, so a half-typed last word can match
+# word starts; the others match parts, exact values or numbers.
+_WORD_FIELDS = (None, "title", "author", "keywords", "journal", "abstract")
+
+
+def _mark_last_word_partial(query: str, tokens: list[_Token]) -> list[_Token]:
+    """Mark the last term as still being typed.
+
+    Only when the query ends inside that term: not after a space, a ``)`` or a
+    closing quote, and not when it ends with ``*`` or punctuation.
+    """
+    if not tokens or not re.search(r"\w$", query):
+        return tokens
+    last = tokens[-1]
+    if last.kind != "term" or not re.search(r"\w$", last.value):
+        return tokens
+    return [*tokens[:-1], _Token("term", last.value, last.field, partial=True)]
+
+
+def compile_query(query: str, *, typing: bool = False) -> Matcher:
     """Turn *query* into a function that tests one entry.
 
     Parse once and apply the result to every entry. An empty query matches
     everything. Raises :class:`QueryError` for a malformed query.
+
+    With *typing* (the live search box), the last word of the query matches
+    the start of a word, as long as it is still being typed (see the module
+    docstring). Pass the query as typed, without stripping trailing spaces.
     """
-    matcher = _Parser(_tokenize(query)).parse()
+    tokens = _tokenize(query)
+    if typing:
+        tokens = _mark_last_word_partial(query, tokens)
+    matcher = _Parser(tokens).parse()
     return matcher if matcher is not None else (lambda entry: True)
 
 

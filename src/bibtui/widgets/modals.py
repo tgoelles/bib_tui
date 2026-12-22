@@ -1817,9 +1817,10 @@ _HELP_PARTS = [
                     (
                         None,
                         "Plain text searches whole words in title, author and "
-                        "keywords, and in the cite key (smith, 2020). Several terms "
-                        "are ANDed (writing AND is optional); see Boolean search "
-                        "for OR and NOT.",
+                        "keywords, and in the cite key (smith, 2020); the word "
+                        "you are typing matches word starts (a:Dil finds Dillon) "
+                        "until a space ends it. Several terms are ANDed (writing "
+                        "AND is optional); see Boolean search for OR and NOT.",
                     ),
                 ],
             ),
