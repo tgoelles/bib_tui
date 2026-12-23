@@ -11,10 +11,20 @@
 [![Publish](https://github.com/tgoelles/bib_tui/actions/workflows/publish.yml/badge.svg)](https://github.com/tgoelles/bib_tui/actions/workflows/publish.yml)
 [![CI](https://github.com/tgoelles/bib_tui/actions/workflows/ci.yml/badge.svg)](https://github.com/tgoelles/bib_tui/actions/workflows/ci.yml)
 
-**bibtui** is a fast, keyboard-driven terminal app for researchers who work with
-BibTeX. Open your `.bib` file, search thousands of references instantly, fetch
-open-access PDFs with a single keystroke, and track what you've read — without
-leaving the terminal. No database, no sync daemon, no account.
+**bibtui** manages a BibTeX library in three ways, all on the same plain
+`.bib` file:
+
+- **A terminal app for you** — keyboard-driven and mouse-friendly. Search
+  thousands of references as you type, fetch open-access PDFs with a single
+  keystroke, and track what you've read.
+- **A command line for scripts** — search, import, edit and tag entries from
+  the shell, with JSON output and dry runs.
+- **A skill for AI agents** — Claude Code, Codex, Copilot, Cursor and other
+  agents learn the commands, so you can ask "which papers about firn are in my
+  library?" or "add these PDFs and fill in the missing abstracts".
+
+No database, no sync daemon, no account. Untouched entries stay byte-for-byte
+the same, so your library diffs cleanly in Git.
 
 📖 **[Read the full documentation →](https://tgoelles.github.io/bib_tui/)**
 
@@ -23,40 +33,46 @@ leaving the terminal. No database, no sync daemon, no account.
 ## Quick start
 
 ```bash
-# Run without installing — opens the built-in file browser
-uvx bibtui
-
-# Or open a specific library directly
-uvx bibtui myrefs.bib
-
-# Or install permanently
+# Install
 uv tool install bibtui
+
+# Open the terminal app (without a file, it shows a file browser)
+bibtui myrefs.bib
+
+# Or use the command line
+bibtui search myrefs.bib 'a:smith y:2015- NOT r:read'
+bibtui import myrefs.bib 10.5194/tc-15-1-2021 ~/Downloads/paper.pdf
 
 # Let your AI agent use your library: Claude Code here, others with --dir
 bibtui skill install
 ```
 
+To try it without installing, run `uvx bibtui`.
+
 ## What you can do
 
-- **Find anything, instantly** — search title, author, journal, keywords and
-  cite key as you type, with field prefixes like `a:`, `t:`, `k:`, `y:`.
+- **Find anything, instantly** — search title, author, journal, keywords,
+  abstract and cite key as you type, with field prefixes (`a:`, `t:`, `k:`,
+  `y:`, `ab:`) and `OR`, `NOT` and parentheses.
 - **Download PDFs automatically** — one keystroke fetches the open-access PDF
   from arXiv, Copernicus, OpenAlex or Unpaywall and links it to the entry.
-- **Import by DOI, PDF, or `.bib` file** — paste a DOI, point at a folder of
-  PDFs, or pick a downloaded `.bib` file, and the metadata is fetched or parsed
-  for you.
+- **Import by DOI, arXiv id, ISBN, PDF or `.bib` file** — the metadata,
+  including the abstract, is fetched for you, and works already in your
+  library are never added twice.
 - **Organise** — keywords, read states, priorities and star ratings, all stored
   in your `.bib` file.
+- **Script it** — every command has `--json`, `--dry-run` and distinct exit
+  codes, and never prompts. `bibtui edit --fill abstract` fills in missing
+  fields from each entry's DOI.
+  [Learn how →](https://tgoelles.github.io/bib_tui/guide/cli/)
+- **Hand it to an AI agent** — bibtui ships an
+  [Agent Skill](https://agentskills.io) that matches the installed version and
+  teaches agents to search, import, fill in and tag safely: dry runs first,
+  reuse your existing keywords, never edit the `.bib` file by hand. If the app
+  is open, it reloads the agent's changes by itself.
 - **Collaborate with Git** — your library is plain text, so a research group can
   share and review it like code.
   [Learn how →](https://tgoelles.github.io/bib_tui/collaboration/)
-- **Script it, or let an AI agent do it** — search, add by DOI, import PDFs
-  and tag entries from the shell, with JSON output, so tools like Claude Code
-  can answer "which papers about X are in my library?" or "add these PDFs".
-  bibtui ships an [Agent Skill](https://agentskills.io) that teaches Claude
-  Code, Codex, Copilot, Cursor and other agents the commands:
-  `bibtui skill install`.
-  [Learn how →](https://tgoelles.github.io/bib_tui/guide/cli/)
 - **Run anywhere** — laptop, SSH, or an HPC cluster. Full Textual theming,
   keyboard and mouse.
 
